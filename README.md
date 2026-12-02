@@ -27,7 +27,8 @@ packages take the format's version, so 0.2.x reads and writes format 0.2.
 
 The [live comparison](https://tiled-geoparquet.pages.dev/) draws Tiled
 GeoParquet and PMTiles built from the same Japan buildings side by side, with
-optional panes for COGP and Esri's Spatially Optimized Parquet. It opens over
+optional panes for [COGP](https://github.com/Kanahiro/cloud-optimized-geoparquet)
+(Cloud-Optimized GeoParquet) and Esri's Spatially Optimized Parquet. It opens over
 Tokyo coloured by `class`, and its style menu lists the source's flat columns
 except `id`, plus geometry only. Pan and zoom the maps together and compare
 the request and byte counters, which the
@@ -38,27 +39,25 @@ the request and byte counters, which the
 
 A map archive makes display fast; an analytical table preserves the data needed
 for queries and new styles. This project explores whether one file can do both
-with competitive map access. The original geometry appears once in the source
-column. Display geometry, per-zoom attribute values, and tile-boundary copies
-take extra space, but there is no separate archive of pre-encoded MVT tiles.
+with competitive map access. The original geometry appears once, in the
+source geometry column. Display geometry, a copy per zoom of the attribute
+values that a map styles by, and copies of features that reach across a
+tile's edge take extra space, but there is no separate archive of
+pre-encoded MVT tiles. A map can style by any column without the file being
+rebuilt ([write a file](#write-a-file) says how).
 
 ![Layout of a Tiled GeoParquet file: a table with source and overview columns, and the byte ranges a map reads for one tile](docs/layout.svg)
 
 The figure draws the file as a table and as bytes. The row count and column
 sizes are those of the Japan file in [measurements](#measurements); the
 filled rows and segment widths are schematic. Its numbered steps are the
-simplest read of an overview tile from a newly opened file: the spatial
-index's root in the first 16 KiB, read once per file; a directory leaf, which
-lists pages; and the tile's pages in the overview columns. A style that uses
-an attribute also reads that attribute's entry in the directory and its
-pages. DuckDB and PyArrow open the file through its Parquet footer; the map
+simplest read of an overview tile from a newly opened file: the root of
+the spatial index in the first 16 KiB, read once per file; a directory leaf,
+the index node that lists the byte ranges of pages, the tile's among them; and the
+tile's pages in the overview columns. A style that uses an attribute also
+reads that attribute's entry in the directory and its pages. Each step needs
+the response to the one before it, so each is a round of requests. DuckDB and PyArrow open the file through its Parquet footer; the map
 reads neither the footer nor Parquet's page indexes.
-
-A map can style by any column without the file being rebuilt. The writer
-keeps some source columns as attributes, a column per zoom level that a
-styled tile reads in the same request rounds as its geometry
-([write a file](#write-a-file) says which), and the reader fetches any other
-column from the table's rows.
 
 The intended use is a static dataset that people need to both explore and query.
 If map delivery is the only requirement, PMTiles is the simpler choice. Several
@@ -91,8 +90,9 @@ npm --prefix js run build
 ```
 
 To use the reader in an app, install the built package by path
-(`npm install ../tiled-geoparquet/js`). Its worker asset must remain
-available to your bundler.
+(`npm install ../tiled-geoparquet/js`). The `tiled-geoparquet/tiles` entry
+starts a worker from `worker.js` beside it, which your bundler has to emit
+([bundling](js/README.md#bundling)).
 
 ## usage
 
@@ -127,8 +127,10 @@ tile is estimated at 850,000 bytes or less. Tune such budgets to your data
 against the [tile sizes](docs/usage.md#tile-sizes) that the build logs.
 
 By default (`attributes='auto'`) the writer also keeps some source columns as
-attributes, a column per zoom level, which a tile reads only when a style
-names it. `auto` takes every flat number and boolean column, except integer
+attributes: a column per zoom level, which a tile reads only when a style
+names it, in the same rounds of requests as its geometry. A style can also
+use any other column, which the reader looks up in the table's rows at more
+cost. `auto` takes every flat number and boolean column, except integer
 columns whose values are mostly distinct, such as ids, and every string
 column with at most 256 distinct values. `attributes=['height']` keeps only
 the columns it names, and `['auto', 'id']` keeps the default columns plus an
@@ -159,7 +161,7 @@ the overview geometry as packed binary, and `lod_attributes`, the attribute
 values for each zoom level, when the file keeps attributes.
 `lod_attributes` has fields named like the source columns, but its values
 are stored together at the start of each page, so `lod_attributes.height` on
-a row is not that row's height ([Attributes](docs/usage.md#attributes)). A query has no use for either column, so name the columns it needs, or drop
+a row is not that row's height. A query has no use for either column, so name the columns it needs, or drop
 them with `SELECT * EXCLUDE (lod, lod_attributes)` in DuckDB (`EXCLUDE (lod)`
 for a file without attributes) or a `columns=` list in PyArrow.
 
@@ -214,9 +216,7 @@ tile URLs, such as desktop GIS, read them from
 also returns whole features as batches with typed coordinate buffers, with
 GeoJSON, GeoArrow IPC and MVT adapters; the
 [deck.gl example](https://tiled-geoparquet.pages.dev/deck/) draws the hosted
-Japan file with them. The [writer guide](docs/usage.md) covers custom
-thinning, attributes and validation, and the [reader guide](js/README.md)
-nested fields and worker configuration.
+Japan file with them.
 
 ## measurements
 
@@ -258,7 +258,7 @@ request counts and transfer sizes, not a general speed ranking.
 - **Size and build.** The Japan file is 6.42 GB, against 4.84 GB for the
   analytical source and 1.30 GB for PMTiles, which provide different
   capabilities. The build is an offline step that an update repeats; on a
-  64 GB laptop the Japan build takes 11 minutes
+  64 GB laptop the Japan build takes 12 minutes
   ([build time and memory](docs/usage.md#build-time-and-memory)).
 - **Custom encoding.** Ordinary tools read the source columns but cannot
   interpret the overview payloads, so an analysis leaves them out. There is

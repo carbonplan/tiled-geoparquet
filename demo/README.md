@@ -13,7 +13,10 @@ From the repository root, after `npm --prefix js ci`:
 npm --prefix js run demo:compare -- --lod /path/indexed.parquet --pmtiles /path/baseline.pmtiles
 ```
 
-That bundles the reader and serves `demo/compare.html` at
+`--lod` names a Tiled GeoParquet file, such as one written as the
+[README](../README.md#write-a-file) shows; `lod` is the page's name for
+this reader, and `build-share.mjs` below takes the same file as `--url`. The
+command bundles the reader and serves `demo/compare.html` at
 `http://127.0.0.1:8094`, opened on the whole extent of the file. `--center
 lon,lat` and `--zoom` set another view, and `--port` another port.
 `--pmtiles` is optional and adds a pane that reads a PMTiles archive of the
@@ -25,15 +28,23 @@ The page is the one hosted at <https://tiled-geoparquet.pages.dev/>, and
 [the comparison](../docs/comparison.md#the-hosted-page) explains its
 counters. Its query parameters:
 
+- `url=`, `pmtiles=`, `cogp=` and `esri=` name the files of the panes, and
+  `pmtiles_layer=` the archive's layer (`buildings` by default).
+- `panes=lod,pmtiles,cogp,esri` chooses the panes; a pane left out requests
+  nothing.
+- `center=lon,lat` and `zoom=` set the starting view.
 - `style=class` sets the style that the page opens with.
 - `hide=id` leaves a column out of the style menu.
 - `stops=name:0,10,40` sets the colour stops for a number.
+- `cache=on` sends every reader's requests through the browser's cache.
 - `basemap=1` adds a basemap.
 
 A deck.gl example is hosted at <https://tiled-geoparquet.pages.dev/deck/> and
 runs locally at `http://127.0.0.1:8094/demo/deck/index.html` after
-`npm --prefix js run demo:compare`, where it opens the `--lod` file. It feeds
-`batchToGeoArrow` output to the GeoArrow deck.gl layers.
+`npm --prefix js run demo:compare`, where it opens the `--lod` file. It reads
+each tile's features with `readFeatures`, converts them with
+`batchToGeoArrow`, and draws them with the layers of
+`@geoarrow/deck.gl-geoarrow`.
 
 ## the hosted page
 
@@ -60,24 +71,23 @@ wrangler pages deploy /private/tmp/tiled-geoparquet-share \
   --project-name tiled-geoparquet --branch main
 ```
 
-The `--domains` option takes a JSON file of fixed colour scales.
-`demo/japan-domains.json` sets the scales for `facade_color` and `roof_color`,
-two columns in the style menu that are looked up in the table, so the
-GeoParquet file has no summary for them. `demo/domains.py` prints scales for
+`--release` is the commit that the page's notes and its `release.json`
+name. The `--domains` option takes a JSON file of fixed colour scales. The
+page takes a column's colours from the summary in the file's metadata,
+which only attributes have, or else from the first features it draws, so
+they would change with the opening view. `demo/japan-domains.json` sets the
+scales for `facade_color` and `roof_color`, two columns in the style menu
+that are looked up in the table. `demo/domains.py` prints scales for
 the columns without a summary; generate the JSON from a local copy of the
 file with `uv run python demo/domains.py japan_buildings.parquet > demo/japan-domains.json`.
 
 `demo/build-share.mjs` supplies public defaults only when query parameters
-are absent, so links can override the initial view, style, or datasets. It
-leaves the local demo configuration unchanged. Upload new datasets under a
-new release prefix instead of replacing immutable objects:
+are absent, so links can override the initial view, style, or datasets.
+Upload new datasets under a new release prefix instead of replacing
+immutable objects, with `aws s3 cp`, which sends 8 MiB parts:
 
 ```sh
 aws s3 cp japan_buildings.parquet \
   s3://carbonplan-share/tiled-geoparquet/releases/<tag>/japan_buildings.parquet \
   --cache-control "public, max-age=31536000, immutable"
 ```
-
-Upload with `aws s3 cp`, which sends 8 MiB parts. Three of these files
-uploaded by rclone in 64 MiB parts were served about 0.06 s slower per
-request than the same bytes in 8 MiB parts.

@@ -10,10 +10,9 @@ one or more zooms. The API calls the source geometry primary. Some source
 columns are also kept as attributes, a column per zoom level that a tile
 reads only when a source's `properties` names the attribute. The reader finds a tile's pages
 through the file's spatial index and generates Mapbox Vector Tiles for any
-map library. Experimental, for format draft 0.2.0. See the
-[repository README](../README.md), the [specification](../spec/SPEC.md) and
-the [writer guide](../docs/usage.md) for format status, construction,
-limitations, and measurements.
+map library. Experimental, for format draft 0.2.0; the
+[repository README](../README.md) covers the format, its limitations and its
+measurements.
 
 ## install
 
@@ -38,9 +37,12 @@ const reader = await openReader(coalescing(await httpSource([url])))
 const mvt = await renderTile(reader, z, x, y, { properties: ['height'] })
 ```
 
-`coalescing` merges nearby byte ranges into one request. A tile holds the
-attributes and source columns named in `properties`; without it a tile holds
-geometry only, in every entry point and the tile server alike.
+`coalescing` merges nearby byte ranges into one request. `httpSource` takes
+a list of URLs for one file, alternate hostnames that it spreads range
+requests over, past a browser's six HTTP/1.1 connections per host;
+`s3Mirrors(url)` lists an S3 object's three. A tile holds the attributes and source columns
+named in `properties`; without it a tile holds geometry only, in every entry
+point and the tile server alike.
 
 ### in a MapLibre app
 
@@ -67,8 +69,15 @@ const row = await readRow(url, feature.id, ['name', 'risk'])
 requests the source from the registered protocol when it is added, which
 opens the file and gives the source its bounds and zoom range, so the page
 needs no `await` before adding it. `await vectorSource(config)` returns the
-same source as an object, for a page that needs those limits itself. A config
-also takes `pointLayer` for point datasets.
+same source as an object, for a page that needs those limits itself.
+`tileUrl(config)` is the source's `{z}/{x}/{y}` template. The config takes:
+
+| Field        | Default             | Notes                                                                  |
+| ------------ | ------------------- | ---------------------------------------------------------------------- |
+| `url`        | required            | the file's URL                                                         |
+| `layer`      | `features`          | the MVT layer name, which a style layer gives as `source-layer`        |
+| `pointLayer` | `layer`             | the layer name instead of `layer` when the file's overviews are points |
+| `properties` | none: geometry only | attributes or source columns the tiles hold                            |
 
 The zoom range:
 
@@ -118,11 +127,10 @@ null, so a null value leaves its property out of the feature:
 
 ### in other map libraries
 
-The tiles are standard Mapbox Vector Tiles on a 512 px Web Mercator grid.
-`fetchTile(tile, signal)` returns the bytes of one tile, where `tile` is a
-`tileUrl(config)` template with its `{z}`, `{x}` and `{y}` filled in, so any
-library that lets you load a tile's bytes yourself can draw the file. In OpenLayers, whose
-vector tile grid is 512 px by default:
+`fetchTile(tile, signal)` returns the bytes of one tile of a
+`tileUrl(config)` template, for any library that lets you load a tile's
+bytes yourself. The tiles are Mapbox Vector Tiles on a 512 px Web Mercator
+grid, the default of OpenLayers:
 
 ```js
 import VectorTileLayer from 'ol/layer/VectorTile.js'
@@ -161,8 +169,7 @@ Serve immutable files with HTTP Range support and CORS, which a suitably
 configured object store can do. A file with the spatial index opens with one
 request for its first 16 KiB, and tiles never read its footer.
 
-The tiles entry point requires the distributed `worker.js` and its imports to
-remain available to your bundler. zstd pages decode with WebAssembly,
+zstd pages decode with WebAssembly,
 embedded in the bundle as a `data:` URL. A Content Security Policy must allow
 `'wasm-unsafe-eval'` in `script-src` and `data:` in `connect-src`, or pages
 decode in JavaScript, about three times slower.
@@ -174,6 +181,26 @@ is at the first `prefetch`, `readMetadata`, `vectorSource`, `fetchTile` or
 `readRow`, or when MapLibre first opens a source through `registerProtocol`;
 after that it raises an error. Four helps dense viewports but costs more
 memory.
+
+### bundling
+
+`tiled-geoparquet/tiles` starts its worker with
+`new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })`,
+and the worker starts its helpers from its own URL, so `worker.js`, bundled
+with its imports, has to sit beside the module that imports the tiles entry
+point. esbuild leaves that URL as written; the demo bundles `src/worker.ts`
+as a second entry point into the same folder (`npm run demo:bundle`):
+
+```sh
+esbuild src/tiles.ts src/worker.ts --bundle --format=esm --outdir=../demo/dist
+```
+
+Vite and webpack 5 document this `new URL` pattern, but neither is tested
+with this package. Without a worker script that loads, every `fetchTile`,
+`readMetadata` and `readRow` call rejects, with an error such as
+`Worker transport failed`, and MapLibre fires an `error` event for the
+source and draws nothing from it. The main `tiled-geoparquet` entry point
+starts no worker.
 
 ### requests
 
@@ -282,8 +309,12 @@ primary geometry of the rows that meet the tile. Rows are chosen by the
 file's bbox covering, or, in a file with none, by Parquet's geospatial
 statistics and each row's WKB bounds.
 
-That suits files of a few MB. 31,000 IBTrACS track segments in one row group
-are 452 KB, and a session's tiles read 409 KB in 11 requests.
+Every zoom reads every row that meets the tile, so a tile over the whole
+dataset reads all of its geometry. That suits files of a few MB; for a
+larger file, write overviews with the Python package. 31,000 tropical cyclone
+track segments from [IBTrACS](https://www.ncei.noaa.gov/products/international-best-track-archive)
+in one row group are 452 KB, and a session's tiles read 409 KB in 11
+requests.
 
 ### whole-feature reads
 

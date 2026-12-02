@@ -12,7 +12,7 @@ describes the format and its measurements, and the
 Python 3.12 or later. From a clone:
 
 ```bash
-uv sync --group dev
+uv sync --locked
 ```
 
 That sets up an environment with the package and its test dependencies. To
@@ -55,6 +55,23 @@ EPSG:4326 with planar edges, as a path or a `*` glob, local or on S3
 (`s3://`, with credentials from the usual AWS chain). It holds one family of
 geometry: points, lines or polygons. The output is a local path. `metadata=`
 adds key-value metadata to the file.
+
+## Zooms
+
+Zooms are derived from the data unless given:
+
+- The coarsest zoom is one coarser than where the dataset's whole extent
+  spans about a pixel.
+- The complete zoom, from which every feature is shown and which a rate-based
+  thinning counts from, is where the median feature spans a pixel.
+- The finest zoom is where the median vertex spacing spans four pixels, at
+  most 15.
+
+The writer logs the guess; pass `zooms=` or `complete_from=` to override.
+`complete_from=None` (`--complete-from never`) sets no complete zoom, so only
+the finest zoom shows every row.
+Zooms are consecutive and lie within 0 to 24, and the writer raises
+`ValueError` for others before it starts.
 
 ## Thinning
 
@@ -130,26 +147,10 @@ if __name__ == '__main__':
   in metres per pixel. `tile_of(rows, zoom)` and
   `cell_of(rows, zoom, pixels)` group rows by tile or by grid cell.
   `ctx.finest_zoom` is the complete zoom ([Zooms](#zooms)), from which every
-  row shows; it is the file's finest zoom only when there is no complete
-  zoom (`complete_from=None`).
+  row shows; it is the file's finest zoom only with `complete_from=None`.
 - The returned table must keep `id`. Any attribute column it includes
   overrides that attribute at that zoom, which is how a cluster passes its
   count along.
-
-## Zooms
-
-Zooms are derived from the data unless given:
-
-- The coarsest zoom is one coarser than where the dataset's whole extent
-  spans about a pixel.
-- The complete zoom, from which every feature is shown and which a rate-based
-  thinning counts from, is where the median feature spans a pixel.
-- The finest zoom is where the median vertex spacing spans four pixels, at
-  most 15.
-
-The writer logs the guess; pass `zooms=` or `complete_from=` to override.
-Zooms are consecutive and lie within 0 to 24, and the writer raises
-`ValueError` for others before it starts.
 
 ## Attributes
 
@@ -250,8 +251,8 @@ requests them or overzooms the finest LOD
 
 `margin_pixels` (`--margin-pixels`, 2 by default, from 0 to 128) sets how
 close to a tile's edge a feature lying outside the tile must come to be
-copied into it as a boundary copy. tippecanoe's default buffer is 10 pixels
-of the same tile.
+copied into it as a boundary copy. A pixel is 1/512 of a tile's width, so
+tippecanoe's default buffer of 5, in units of 1/256 of a tile, is 10.
 
 A renderer that clips each tile's drawing to the tile, as MapLibre does for
 fill and line layers, can cut a line or outline drawn wider than twice the
@@ -272,7 +273,8 @@ Building the overviews and the index is an offline step, and a change to the
 data means rebuilding the file.
 
 - On a 64 GB laptop the 53.7 million Japan buildings of the
-  [comparison](comparison.md#the-tiled-geoparquet-build) take 11 minutes.
+  [comparison](comparison.md#the-tiled-geoparquet-build) take 12 minutes
+  with the default attributes and 9 without.
   155.6 million US buildings with nine attributes took 66 minutes on a
   16-core machine with 128 GB of memory.
 - The build needs free disk of about twice the output for its intermediate
@@ -290,8 +292,9 @@ up to 2,000 rows from the first row group (`--sample-rows N` changes it).
 
 `tiled-geoparquet validate file.parquet --full` (Python:
 `validate(path, full=True)`) reads the whole file. It decodes every overview
-value, checks that every row's bbox covering and Hilbert key are null on
-the same rows and that the keys are in order, and checks the complete
+value, checks that every row's bbox covering and `hilbert` key (its
+position on the Hilbert curve that orders the rows) are null on the same
+rows and that the keys are in order, and checks the complete
 spatial index against the footer.
 
 This is a layout and reader contract check; it does not prove polygon

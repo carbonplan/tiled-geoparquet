@@ -33,7 +33,9 @@ uv run tiled-geoparquet validate /tmp/lod-example/buildings.lod.parquet
 
 This creates 5,000 synthetic rectangles to check the build pipeline, not to
 demonstrate realistic map performance. Choose a fresh output directory; the
-example does not overwrite existing files.
+example does not overwrite existing files. To see the file in the
+comparison page, run
+`npm --prefix js run demo:compare -- --lod /tmp/lod-example/buildings.lod.parquet`.
 
 To compare your own files with PMTiles and the other readers in a browser,
 see [demo/README.md](demo/README.md), which also has the build and
@@ -48,8 +50,8 @@ For a scripted five-reader measurement, see
   dataset.
 - A format change updates `spec/` along with the writer and reader, with a
   test that reads back what was written. The source geometry and attributes
-  stay readable as an ordinary table. Changing the row order changes the row
-  IDs a map uses.
+  stay readable as an ordinary table. Changing the row order changes the
+  feature ids of the tiles, which are file row numbers.
 - For a performance report, it helps to have the commit, how the file was
   built, the reader versions, the tiles or route read, the style, the
   browser and device, the network, and whether caches were warm. Feature
@@ -63,22 +65,23 @@ For a scripted five-reader measurement, see
   welcome.
 
 Work that would help next: independent readers, conformance fixtures, other
-kinds of geometry, memory measurements, adaptive thinning, and bringing the
+kinds of geometry, memory measurements, thinning that adapts to measured tile
+sizes, and bringing the
 access design into other GeoParquet overview proposals.
 
 ## Repository map
 
-| Path                       | Purpose                                               |
-| -------------------------- | ----------------------------------------------------- |
-| `python/tiled_geoparquet/` | Writer, layout finalization, validator, CLI           |
-| `js/src/`                  | Range reader, tile rendering, tile workers            |
-| `js/vendor/`               | Vendored Esri SOP reader for the comparison pane only |
-| `spec/`                    | Logical payload contract and optional physical index  |
-| `tests/`, `js/test/`       | Correctness tests and measurement harnesses           |
-| `examples/`                | Small runnable construction examples                  |
-| `benchmarks/`              | Dataset-specific builds and recorded results          |
-| `docs/`                    | Writer guide, comparison, design alternatives         |
-| `demo/`                    | Local and hosted comparison UI and deck.gl example    |
+| Path                       | Purpose                                                                |
+| -------------------------- | ---------------------------------------------------------------------- |
+| `python/tiled_geoparquet/` | Writer, the rewrite into the indexed layout, validator, CLI            |
+| `js/src/`                  | Range reader, tile rendering, tile workers                             |
+| `js/vendor/`               | Vendored Esri SOP reader, for the comparison page and the Node harness |
+| `spec/`                    | Logical payload contract and optional physical index                   |
+| `tests/`, `js/test/`       | Correctness tests and measurement harnesses                            |
+| `examples/`                | Small runnable construction examples                                   |
+| `benchmarks/`              | Dataset-specific builds and recorded results                           |
+| `docs/`                    | Writer guide, comparison, design alternatives                          |
+| `demo/`                    | Local and hosted comparison UI and deck.gl example                     |
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) before modifying or redistributing vendored
 code. Package publishing and hosted dataset replacement are separate from a

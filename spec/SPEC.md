@@ -1,12 +1,16 @@
 # Tiled GeoParquet
 
 _The `lod_columns` extension: a layout and metadata contract for GeoParquet
-files that serve a zoomable map directly. Implemented by the writer and reader in this repository. Draft 0.2.0._
+files that serve a zoomable map directly. Implemented by the reference writer
+and reader, the `tiled-geoparquet` Python and npm packages. Draft 0.2.0._
 
 The key words MUST, SHOULD and MAY are to be interpreted as in RFC 2119.
-'Layout', 'Metadata' and 'Geometry' are normative; 'Reading without the
-spatial index' describes the reference reader and is informative. The optional
-[spatial index](SPATIAL-INDEX.md) is a physical profile over this layout.
+'Terms', 'Layout', 'Metadata' (but for its example), 'Geometry' and 'Analysis
+readers' are normative. The other sections are informative: 'Reading without
+the spatial index' describes the reference reader and 'Validation' the
+reference validator. Text about the reference writer states its choices, not
+requirements. The optional [spatial index](SPATIAL-INDEX.md) is a physical
+profile over this layout.
 
 ## Goal
 
@@ -39,54 +43,89 @@ column alongside the source columns.
   of the same name at any other LOD, so a tile reads it only when a style
   asks for it. The boundary copies of the row pack it (Geometry).
 - **Thinning**: the rule selecting displayed features independently at each
-  zoom. Membership need not nest across zooms. The reference writer can force
-  completeness from a chosen zoom; primary geometries without finite bounds
-  (Layout 2), null and empty ones among them, remain absent from display
-  LODs. This extension records the rule's description; it does not define
-  rules.
+  zoom. The reference writer can force completeness from a chosen zoom;
+  primary geometries without finite bounds (Layout 2), null and empty ones
+  among them, are absent from every LOD. This extension records the rule's
+  description; it does not define rules.
 
 ## Layout
 
-A conforming file MUST satisfy the rules below. Names in code, such as
+A conforming file MUST satisfy the rules below. It MUST hold at least one
+row, since an empty dataset has no overviews, and its primary geometry
+column MUST be WKB in a binary column. Names in code, such as
 `order`, `key.column`, `margin` and `attribute_columns.lods`, are fields of
-the `lod_columns` metadata, which [Metadata](#metadata) defines.
+the `lod_columns` metadata, which [Metadata](#metadata) defines. A row's
+_file row index_ is its zero-based position in the file, counted across row
+groups.
 
 1. **Order.** Rows are sorted by a space-filling curve over the primary
    geometry, which `order` names.
-   - _Curve._ `hilbert_webmercator` is the standard Hilbert curve over the
-     Web Mercator world square divided into `2^depth` cells per side,
-     numbered as XYZ tiles are, on the cell holding the bbox centre with
-     latitude clamped to the Mercator limit. The curve's quadtree prefix
-     property makes a tile at zoom `z <= depth` with Hilbert index `h` the
-     key interval `[h * 4^(depth - z), (h + 1) * 4^(depth - z))`, so a
-     tile's rows are one contiguous run.
-   - _Key._ The key is stored in the column `key.column` names, with row
-     group statistics and a page index. A reader finds a tile's row groups
-     from the footer, its key pages from the page index, and its exact rows
-     by reading the two boundary key pages, then reads only those rows of
-     the LOD column. A row whose primary geometry has no finite bounds
-     (Layout 2) has a null key and sorts after every row with a key.
-   - _Straddlers._ A feature centred outside a tile whose geometry reaches
-     into the tile or within `margin` pixels of it (`margin / tile_size` of
-     the tile) is a _straddler_. A renderer draws each tile's shapes clipped
-     to the tile, so a feature is needed only where it draws inside it, and
-     a margin of `m` pixels holds a line or outline up to `2m` pixels wide
-     drawn along the edge. A reader that clips a tile's geometry SHOULD keep
-     at least `margin` pixels past the tile, or it cuts those strokes again.
+   - _Curve._ `hilbert_webmercator` is the Hilbert curve over the Web
+     Mercator world square divided into `2^depth` cells per side, numbered
+     as XYZ tiles are: column `x` from the antimeridian eastward, row `y`
+     from the north edge southward. Cell `(x, y)` has the index
+     `hilbert(depth, x, y)`, the function that
+     [key.py](../python/tiled_geoparquet/key.py) implements as
+     `hilbert_key`:
+
+     ```text
+     hilbert(depth, x, y):
+       n = 2^depth; h = 0
+       for s = n / 2, n / 4, ..., 1:
+         rx = 1 if x & s else 0; ry = 1 if y & s else 0
+         h = h + s * s * ((3 * rx) XOR ry)
+         if ry == 0:
+           if rx == 1: x = n - 1 - x; y = n - 1 - y
+           swap x and y
+       return h
+     ```
+
+     At depth 1 the cells `(0, 0)`, `(0, 1)`, `(1, 1)` and `(1, 0)` have
+     the indexes 0, 1, 2 and 3; `hilbert(3, 5, 2)` is 55 and
+     `hilbert(10, 213, 388)` is 209185. The curve's quadtree prefix
+     property makes a tile at zoom `z <= depth` with index
+     `h = hilbert(z, x, y)` the key interval
+     `[h * 4^(depth - z), (h + 1) * 4^(depth - z))`, so a tile's rows are
+     one contiguous run.
+
+   - _Key._ A row's key is the index at `key.depth` of the cell holding the
+     centre of its primary geometry's bounds (Layout 2), in double
+     precision from the exact bounds, not the float32 covering: with
+     `lon = (xmin + xmax) / 2` and `lat = (ymin + ymax) / 2` in degrees,
+     `x = floor((lon + 180) / 360 * 2^depth)` and
+     `y = floor((1 - ln(tan φ + 1 / cos φ) / π) / 2 * 2^depth)`, where `φ`
+     is `lat` in radians clamped to ±85.0511287798066°, the Mercator limit,
+     and each is clamped to `0..2^depth - 1`. For example, a point at
+     longitude -104.9903 and latitude 39.7392 lies in cell
+     `(3495705, 6367340)` at depth 24 and has the key 56152902932275;
+     shifted right by `2 * (24 - 10)` bits that is 209185, the index of
+     its tile at zoom 10. `key.depth` is a non-negative integer; the
+     reference writer uses 24. The key is stored in the column `key.column` names, with row group statistics and a page index, so a reader finds a tile's rows from the footer, the page index and the two boundary key pages ([Reading](#reading-without-the-spatial-index)). A row whose
+     primary geometry has no finite bounds (Layout 2) has a null key and
+     sorts after every row with a key. The reference writer keeps the
+     source order among rows with equal keys.
+   - _Straddlers._ A feature whose key is outside a tile's interval but
+     whose geometry reaches into the tile or within `margin` pixels of it
+     (`margin / tile_size` of the tile) is a _straddler_ of the tile. A
+     renderer draws each tile's shapes clipped to the tile, so a feature is
+     needed only where it draws inside it, and a margin of `m` pixels holds
+     a line or outline up to `2m` pixels wide drawn along the edge. A
+     reader that clips a tile's geometry SHOULD keep at least `margin`
+     pixels past the tile, or it cuts those strokes again.
    - _Copies and hosts._ A straddler's row is in another interval, so each
-     packed LOD row holds the boundary copies it hosts: for each, the tile it
-     serves as `zoom << 48 | x * 2^zoom + y`, the feature's file row index,
-     its geometry on that LOD's grid and its attributes. A copy's tile is a
-     tile at one of the LOD's zooms, and its row index is a row of the file.
-     The writer MUST place every copy a tile needs on the tile's _host_: the
-     first row whose key is at or past the tile's interval start, or the
-     last row with a non-null key when none is. A row shown only to host
-     copies has an empty geometry. A reader therefore reads the interval's
-     rows plus the host row and keeps the copies whose `tile` is the tile's.
-   - _Reference writer._ It copies only shapes a pixel or larger at the
-     zoom, and so no points: a smaller shape reaches under half a pixel into
-     another tile. The per-row uniform `u` it hands thinnings is a hash of
-     the geometry bytes, so it does not depend on sort order.
+     packed LOD row holds the _boundary copies_ it hosts: for each, the tile
+     it serves as `zoom << 48 | x * 2^zoom + y`, the feature's file row
+     index, its geometry on that LOD's grid and its attributes. A copy's
+     tile is a tile at one of the LOD's zooms, and its row index is a row
+     of the file. The writer MUST place every copy a tile needs on the
+     tile's _host_: the first row whose key is at or past the tile's
+     interval start, or the last row with a non-null key when none is. A
+     reader therefore reads the interval's rows plus the host row and keeps
+     the copies whose tile is the tile's.
+   - _Reference writer._ It copies a feature into every tile at the zoom, but the one its key is in, whose columns run from `floor(t_x(xmin) - m)` to `floor(t_x(xmax) + m)` and rows from `floor(t_y(ymax) - m)` to `floor(t_y(ymin) + m)`, clamped to the world: `t_x` and `t_y` are the key's `x` and `y` formulas at depth `z` before flooring, on the exact bounds, and `m = margin / tile_size`. It copies
+     only shapes whose Web Mercator width or height is a pixel or more at
+     the zoom, and so no points: a smaller shape reaches under half a pixel
+     into another tile.
 2. **Covering.** A nullable `bbox` struct column of four required float32
    values, `xmin`, `ymin`, `xmax` and `ymax`, declared as the primary
    geometry's GeoParquet bbox covering at the paths `["bbox", "xmin"]`
@@ -106,35 +145,32 @@ the `lod_columns` metadata, which [Metadata](#metadata) defines.
    it. A reader may therefore take a row's bbox from its WKB or its covering
    and select the same rows.
 3. **Page indexes.** Every column has an offset index. A reader names a leaf
-   column by its dotted path, so no two leaf columns share one: a column
-   whose name holds a dot MUST NOT read as the path of another column's
-   nested field.
+   column by its path joined with dots, such as `lod.f8`, so no two leaf
+   columns may share one: a column whose name holds a dot MUST NOT read as
+   the path of another column's nested field.
 4. **LOD columns.** A top-level required struct column named by `column`
-   with one nullable binary child per LOD, named by the LOD. The child is
-   non-null for a row when it is shown at the LOD's zooms or hosts boundary copies;
-   since zooms sharing an LOD agree on row selection, that is one condition
-   per LOD. Each child is a nullable `binary` column, one Parquet leaf,
-   holding the row packed as Geometry describes: its geometry and the
-   boundary copies it hosts, see Layout 1. A row whose primary geometry has
-   no finite bounds is shown at no LOD.
+   with one nullable binary child per LOD, named by the LOD, each one Parquet leaf. The child is non-null for a row if and only if the row is shown at the LOD's zooms or hosts boundary copies there; since zooms sharing an LOD agree on row selection, that is one condition per LOD. A value is the row packed as Geometry describes: its geometry and the boundary copies it hosts, see Layout 1.
+   A row whose primary geometry has no finite bounds is shown at no LOD.
 5. **Attribute columns.**
    - _Struct._ When `attribute_columns.lods` lists an LOD, a top-level
      required struct column named by `attribute_columns.column` holds one
-     required struct child per listed LOD, in that order and named by the
-     LOD, each holding one nullable flat column per attribute, in metadata
-     order and named by the attribute. When no LOD is listed the column is
-     absent. An LOD whose thinning gives an attribute values of its own MUST
-     be listed, and a file with the [spatial index](SPATIAL-INDEX.md) lists
-     every LOD.
-   - _Values._ A column holds a value only for a row the LOD shows, one with
-     its own geometry there: that row's value at the LOD, the source value
-     cast to the declared type, or the value the thinning gave the row at
-     that LOD, null where that is null. In a file without the spatial index
-     the value is on the row itself. In a file with it the values lead the
-     pages of the LOD's column chunk, which its offset index bounds: the
-     value of the i-th row a page shows is on that page's i-th row, and the
-     page's other rows are null
-     ([Attribute pages](SPATIAL-INDEX.md#attribute-pages)).
+     required struct child per listed LOD, named by the LOD and in the
+     order of that list, each holding one nullable flat column per
+     attribute, named by the attribute and in the order of `attributes`.
+     When no LOD is listed the column is absent. An LOD whose thinning
+     gives an attribute values of its own MUST be listed, and a file with
+     the [spatial index](SPATIAL-INDEX.md) lists every LOD.
+   - _Values._ An attribute column holds a value for each row its LOD shows, those with a geometry of their own there (Geometry), and for no other row. A shown row's value is its value at that
+     LOD: the source value cast to the declared type, or the value the
+     thinning gave the row at that LOD, and null where that is null. Where
+     the value sits depends on whether the file has the spatial index,
+     which its footer's key/value metadata advertises under
+     `lod_spatial_index` ([File layout](SPATIAL-INDEX.md#file-layout)).
+     Without it, each value is on its own row and every other row is null. With it, the values lead the
+     pages of the LOD's column chunk: within each such page, as the chunk's
+     offset index bounds it, the value of the i-th row that the page shows,
+     counted from zero, is on the page's i-th row, and the page's other rows
+     are null ([Attribute pages](SPATIAL-INDEX.md#attribute-pages)).
    - _Types._ The column's type is the declared Arrow type, with a
      `large_string` held as `string` and an attribute with `values` held as
      the `uint8` zero-based index into them, so Parquet holds:
@@ -143,65 +179,74 @@ the `lod_columns` metadata, which [Metadata](#metadata) defines.
      | ------------------------------------------------------------------ | ------------------------------------------------------- |
      | `bool`                                                             | BOOLEAN                                                 |
      | integer types narrower than 64 bits, and the indexes into `values` | INT32 with their INT logical type                       |
-     | `int64`, `uint64`                                                  | INT64                                                   |
+     | `int64`                                                            | INT64                                                   |
+     | `uint64`                                                           | INT64 with the unsigned INT(64) logical type            |
      | `halffloat`                                                        | FIXED_LEN_BYTE_ARRAY of 2 with the FLOAT16 logical type |
      | `float`                                                            | FLOAT                                                   |
      | `double`                                                           | DOUBLE                                                  |
-     | `string`, `large_string`                                           | BYTE_ARRAY                                              |
+     | `string`, `large_string`                                           | BYTE_ARRAY with the STRING (UTF-8) logical type         |
 
    - _Source columns._ Every attribute is also a flat top-level source
-     column of the same name, whose values an LOD that is not listed shows,
-     cast to the declared type: so the source is an integer for a declared
-     integer, a number for a declared float, a boolean for `bool` and a
-     string for a string.
+     column of the same name. At an LOD that `attribute_columns.lods` does
+     not list, a row's value is its source value cast to the declared type,
+     so the source is an integer for a declared integer, a number for a
+     declared float, a boolean for `bool` and a string for a string. The
+     reference writer casts with Arrow's checked cast: it rejects an
+     integer outside a declared integer type's range, or outside ±2^24 for
+     `float` and ±2^53 for `double`, and rounds other numbers to the
+     nearest value of the declared type.
 
 The reference validator checks these rules; [Validation](#validation) lists
 what it does not check.
 
-The following SHOULD hold and are what the reference writer does:
+Producers SHOULD:
 
-- Row groups of about one million rows; analytical pages target 16 KiB and
-  tile-aligned overview pages target 64 KiB uncompressed, with v1 page headers.
-  These are writer policies, not requirements on other producers. A file with
-  the [spatial index](SPATIAL-INDEX.md#file-layout) follows that profile's
-  page rules.
-- Compression that decodes in a browser (zstd); no dictionary encoding on
-  LOD, attribute or bbox columns. The standard footer reader also handles
-  dictionary pages.
-- Every LOD holds the attributes in attribute columns, those showing every
+- compress with a codec that decodes in a browser (the reference writer uses
+  zstd), and not dictionary-encode the LOD, attribute or bbox columns; the
+  reference reader also decodes dictionary pages when it reads a file
+  through its footer.
+- hold the attributes in attribute columns at every LOD, those showing every
   row too; the [spatial index](SPATIAL-INDEX.md#attribute-pages) requires it.
+
+The reference writer's row groups hold about one million rows, with v1 page
+headers; the source columns' pages target 16 KiB and the LOD columns' pages,
+aligned to tiles, 64 KiB uncompressed. A file with the
+[spatial index](SPATIAL-INDEX.md#file-layout) follows that profile's page
+rules.
 
 ## Metadata
 
 Under the `geo` key, a `lod_columns` object:
 
-| field               | type     | meaning                                                                                                                                                                                                                                                                           |
-| ------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`           | string   | `0.2.0`; readers reject a different major version, and while the major is 0 a different minor as well, since minors may change the layout                                                                                                                                         |
-| `column`            | string   | name of the LOD struct column                                                                                                                                                                                                                                                     |
-| `order`             | string   | `hilbert_webmercator`, see Layout 1                                                                                                                                                                                                                                               |
-| `key`               | object   | `{column, depth}`: the nullable int64 column holding each row's Hilbert index at `depth` of its Web Mercator cell, with statistics and a page index, see Layout 1                                                                                                                 |
-| `zooms`             | int[]    | every zoom the file serves, ascending                                                                                                                                                                                                                                             |
-| `tile_size`         | int      | `512`, the pixels per tile the zooms assume                                                                                                                                                                                                                                       |
-| `margin`            | number   | pixels of a `tile_size` tile, from 0 to 128, past a tile's edge within which a feature centred outside the tile is copied into it as a straddler, see Layout 1                                                                                                                    |
-| `encoding`          | string   | `packed`, see Geometry                                                                                                                                                                                                                                                            |
-| `pack_version`      | int      | `3`, the packed row format version; readers reject any other value                                                                                                                                                                                                                |
-| `attributes`        | object[] | `{name, type, values?, summary?}` of attributes; `type` is the Arrow name of the declared type, see Geometry; optional `values` is a string dictionary of 1 to 256 strings holding every value of the attribute; optional `summary` describes its values, see Attribute summaries |
-| `thinning`          | object   | description of the rule used; informational                                                                                                                                                                                                                                       |
-| `lods`              | object   | LOD name to `{zooms, geometry_type, scale, offset, placeholder}`; `scale`, positive, and `offset` are `[x, y]` pairs in EPSG:3857 metres, `placeholder` the positive width in grid cells of the square drawn for a shape too small for the grid                                   |
-| `attribute_columns` | object   | `{column, lods}`: the name of the attribute column struct and the LODs that hold the attributes in it, in declared order, see Layout 5; present if and only if there are attributes                                                                                               |
+| field               | type     | meaning                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`           | string   | `0.2.0`; readers reject a different major version, and while the major is 0 a different minor as well, since minors may change the layout                                                                                                                                                                                                                                           |
+| `column`            | string   | name of the LOD struct column                                                                                                                                                                                                                                                                                                                                                       |
+| `order`             | string   | `hilbert_webmercator`, see Layout 1                                                                                                                                                                                                                                                                                                                                                 |
+| `key`               | object   | `{column, depth}`: the name of the nullable int64 key column and the curve's depth, see Layout 1                                                                                                                                                                                                                                                                                    |
+| `zooms`             | int[]    | every zoom the file serves, ascending                                                                                                                                                                                                                                                                                                                                               |
+| `tile_size`         | int      | `512`, the pixels per tile the zooms and `margin` assume; the reference validator rejects any other value                                                                                                                                                                                                                                                                           |
+| `margin`            | number   | pixels of a `tile_size` tile, from 0 to 128, past a tile's edge within which a feature centred outside the tile is copied into it as a straddler, see Layout 1                                                                                                                                                                                                                      |
+| `encoding`          | string   | `packed`, see Geometry                                                                                                                                                                                                                                                                                                                                                              |
+| `pack_version`      | int      | `3`, the packed row format version; readers reject any other value                                                                                                                                                                                                                                                                                                                  |
+| `attributes`        | object[] | `{name, type, values?, summary?}` of attributes; `type` is the Arrow name of the declared type, see Geometry; optional `values`, on a string attribute only, is a dictionary of 1 to 256 strings holding every value of the attribute; optional `summary` describes its values, see Attribute summaries                                                                             |
+| `thinning`          | object   | description of the rule used; informational                                                                                                                                                                                                                                                                                                                                         |
+| `lods`              | object   | LOD name to `{zooms, geometry_type, scale, offset, placeholder}`; `scale`, positive, and `offset` are `[x, y]` pairs in EPSG:3857 metres, `placeholder` the positive width in grid cells of the square drawn for a shape too small for the grid; the order of its members is significant, as `attribute_columns.lods` and the [spatial index](SPATIAL-INDEX.md#bootstrap) follow it |
+| `attribute_columns` | object   | `{column, lods}`: the name of the attribute column struct and the LODs that hold the attributes in it, each once and in the order of `lods`, see Layout 5; present if and only if there are attributes                                                                                                                                                                              |
 
 All fields but `attribute_columns` are required; readers MUST ignore fields they do not know, so an
 optional field or member, such as an attribute's `summary`, can be added without a change of `version`. Every
 zoom in `zooms` MUST appear in exactly one LOD and lie in `0..key.depth`, so
 each tile is one interval of keys (Layout 1), and be at most 24, the finest
 zoom a copy's tile tag holds; `zooms` MUST be contiguous,
-and `scale` and `offset` MUST be finite. Every row whose primary geometry
+and `scale` and `offset` MUST be finite. An LOD's `geometry_type` MUST be
+`Point`, `MultiLineString` or `MultiPolygon`, and attribute names MUST be
+distinct. Every row whose primary geometry
 has finite bounds MUST
 be shown at the finest LOD. Membership at the other LODs is the writer's
 choice per LOD and need not nest: a row may be shown zoomed out and hidden
-one zoom in, as tippecanoe's per-zoom dropping produces. An LOD's zooms are
-contiguous and ascending. Which zooms share an LOD is writer policy: the
+one zoom in, as tippecanoe's per-zoom dropping produces. Each LOD's `zooms`
+MUST be contiguous and ascending. Which zooms share an LOD is writer policy: the
 reference writer gives each zoom its own LOD until the zoom from which the
 thinning keeps every row, pairs zooms from it upward, and uses one LOD for all
 complete zooms when the full-detail geometry is small.
@@ -210,8 +255,7 @@ complete zooms when the full-detail geometry is small.
 
 An attribute may have a `summary` that describes the values in its source
 column, so that a viewer can choose a colour ramp or a legend before it reads
-any data. The summary covers the rows that the finest LOD shows, which are the
-rows whose primary geometry has finite bounds. It is informational: no reader
+any data. The summary covers the rows that the finest LOD shows. It is informational: no reader
 needs it to decode a tile. It does not cover values that a thinning
 assigns to rows at an LOD (Layout 5).
 
@@ -303,62 +347,81 @@ payloads in turn. A value ends with its last string's bytes, or with its
 last varint when it holds no string bytes:
 
 ```
-row    := geometry spill strings...
+row      := geometry spill strings...
 geometry :=
-  MultiPolygon:    n, per polygon: rings, per ring: vertices, then per vertex
-                   zigzag(dx) zigzag(dy), steps within the ring and the first
-                   vertex from the origin; the closing vertex is not stored
-  MultiLineString: n parts, per part: vertices, steps as above
+  MultiPolygon:    n, per polygon: rings, per ring: vertices, then per
+                   vertex zigzag(dx) zigzag(dy)
+  MultiLineString: n parts, per part: vertices, then per vertex
+                   zigzag(dx) zigzag(dy)
   Point:           zigzag(x) zigzag(y)
-spill  := count, per copy: tile (zoom << 48 | x * 2^zoom + y), file row
-          index, geometry, attrs; the boundary copies the row hosts
-          (Layout 1). x * 2^zoom + y takes the low 48 bits, which hold it
-          up to zoom 24
-attrs  := presence bitmap (one varint, bit i for attribute i in metadata
-          order), then each present value: integers zigzag, float16 as its
-          bit pattern, float32 as its bit pattern, float64 as its bit
-          pattern, bool 0/1, string as its byte length, or its zero-based
-          dictionary index when the attribute declares `values` (no trailing
-          string bytes for dictionary values); a copy's attrs hold every
-          attribute
+spill    := count, per copy: tile (zoom << 48 | x * 2^zoom + y), file row
+            index, geometry, attrs; the boundary copies the row hosts
+            (Layout 1). x * 2^zoom + y takes the low 48 bits, which hold
+            it up to zoom 24
+attrs    := presence bitmap, then each present value: integers zigzag,
+            float16 as its bit pattern, float32 as its bit pattern,
+            float64 as its bit pattern, bool 0/1, string as its byte
+            length, or its zero-based dictionary index when the attribute
+            declares `values` (no trailing string bytes for dictionary
+            values); a copy's attrs hold every attribute
 ```
 
-`zigzag(v)` is `(v << 1) ^ (v >> 63)`. A decoded grid coordinate is
-`offset + scale * integer` in EPSG:3857 metres, with `scale` and `offset` per
-LOD: the transform of COGP's `quantized_geoarrow`, applied in Web Mercator
-rather than the primary geometry's CRS, in one private byte format a COGP
-reader cannot decode. Grid coordinates MUST fit in a signed 32-bit integer.
-A polygon ring is stored without its closing vertex and has at least three
-stored vertices; a reader closes it by repeating its first vertex, so decoded
-rings are closed as WKB and GeoArrow expect. Every line part has at least two
-vertices, and a row shown only to host copies has zero polygons; empty
-geometry is otherwise never written. Ring steps make a building a handful of
-one-byte varints: a default placeholder square with no copies packs to 12 to 20 bytes before
-compression, a footprint to about two bytes per vertex.
-The reference writer projects the primary geometry to Web Mercator, with
-latitude clamped to the Mercator limit, and uses a quarter of the LOD's
-finest zoom pixel as `scale` and the dataset's minimum corner as the origin.
-Quantization rounds half away from zero. The reference writer rejects an extent too
-wide for the finest zoom's grid to fit in 32 bits.
+`zigzag(v)` is `(v << 1) ^ (v >> 63)` on 64-bit integers. In each ring or
+line part, the first vertex's `dx` and `dy` are its grid coordinates and
+each later vertex's are its steps from the vertex before; nothing carries
+over between rings, parts or polygons. `vertices` counts the stored
+vertices. A Point's `x` and `y` are its grid coordinates. A decoded grid
+coordinate is `offset[0] + scale[0] * x` and `offset[1] + scale[1] * y` in
+EPSG:3857 metres, with `scale` and `offset` per LOD: the transform of COGP's
+`quantized_geoarrow`, applied in Web Mercator rather than the primary
+geometry's CRS, in one private byte format a COGP reader cannot decode.
+Grid coordinates MUST fit in a signed 32-bit integer.
 
-A family keeps its geometry type at every zoom. A point family's value is
-one point, and the reference writer draws a MultiPoint at the centre of its
-bounds, which the cell of its key holds. A polygon narrower in both
-directions than its placeholder square, or empty or invalid after snapping
-to the LOD's grid, becomes that square: `placeholder` cells on a side and at
-least one, on the grid cell holding its centroid or, for a shape with none,
-the centre of its bounds. The default is half a pixel before the square's
-corners round to the grid,
-so a thinned set of buildings zoomed out reads as a faint
-texture of its density, as tippecanoe's tiny-polygon squares do. A line
-shorter than a cell in both directions becomes a segment `placeholder`
-cells long from its centroid's cell. The quarter-pixel grid is close to
-tippecanoe's eighth-pixel tolerance; features a pixel or two across keep
-their own shape.
+The presence bitmap is one varint whose bit `i`, of value `2^i`, is set
+when attribute `i`, counted in the order of `attributes`, has a value; a
+clear bit means null, and no value follows for it. The present values
+follow in that order. `strings` are the bytes of every string a row's
+varints give a length for, in the order of those lengths: by copy, and
+within a copy by attribute.
+
+A polygon has at least one ring. Its first ring is its exterior and the
+rest are its holes; a ring may wind either way, and the reference reader
+orients rings by their position. A ring is stored without its closing
+vertex and has at least three stored vertices; a reader closes it by
+repeating its first vertex, so decoded rings are closed as WKB and GeoArrow
+expect. Every line part has at least two vertices. A shape row shown only to
+host copies has a count `n` of 0, zero polygons or parts, and empty geometry
+is otherwise never written. A Point has no empty form, so every non-null
+value of a Point LOD is a row the LOD shows; the reference writer gives
+Point LODs no copies. Ring steps make a building a handful of one-byte
+varints: a default placeholder square with no copies packs to 12 to 20
+bytes before compression, a footprint to about two bytes per vertex.
+
+The reference writer projects the primary geometry to Web Mercator vertex
+by vertex, with latitude clamped to the Mercator limit rather than clipped,
+uses a quarter of the LOD's finest zoom pixel as `scale` and the dataset's
+minimum corner as the origin, and rounds half away from zero. It rejects an
+extent too wide for the finest zoom's grid to fit in 32 bits. It gives every
+LOD the geometry type of the source's family: `Point` for points and
+multipoints, `MultiLineString` for lines and `MultiPolygon` for polygons,
+and it rejects a source that mixes them. A Point LOD's value is one point,
+which the reference writer puts at the centre of a feature's bounds, which
+the cell of its key holds. In the reference writer, a polygon narrower in
+both directions than its placeholder square, or empty or invalid after
+snapping to the LOD's grid, becomes that square: `placeholder` cells on a
+side and at least one, on the grid cell holding its centroid or, for a
+shape with none, the centre of its bounds. The default is half a pixel
+before the square's corners round to the grid, so a thinned set of
+buildings zoomed out reads as a faint texture of its density, as
+tippecanoe's tiny-polygon squares do. A line shorter than a cell in both
+directions becomes a segment `placeholder` cells long from its centroid's
+cell. The quarter-pixel grid is close to tippecanoe's eighth-pixel
+tolerance; features a pixel or two across keep their own shape.
 
 Attributes keep their declared Arrow types and nulls. A file has at most 64,
-a bit of a copy's presence bitmap each. The types are the integer types
-(`int8` to `uint64`), `halffloat`, `float`, `double`, `bool`, `string` and
+a bit of a copy's presence bitmap each. The types, by the Arrow names that
+`type` holds, are `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`,
+`uint32`, `uint64`, `halffloat`, `float`, `double`, `bool`, `string` and
 `large_string`. Integers are zigzagged as int64, so a uint64 attribute value
 MUST NOT exceed 2^63 - 1; the reference writer rejects one on any row,
 whether or not the row has copies. A float is held in its declared type, so
@@ -383,11 +446,13 @@ reader serves files without the index and how it reaches analytical rows.
    for the [spatial index](SPATIAL-INDEX.md), which bypasses this algorithm
    for LOD tiles. Otherwise it reads a 64 KiB tail and any missing footer bytes
    and validates `lod_columns`.
-2. For a tile at zoom z choose the LOD containing z, clamping to the
-   coarsest LOD below `zooms`. Finer than the finest zoom, read the primary
-   geometry instead: every row with a covering is shown at the finest LOD, so
-   the bbox pages alone choose the rows, skipping null pages and null
-   coverings, and their exact WKB is small at those zooms.
+2. For a tile at zoom z choose the LOD containing z. Coarser than the
+   first of `zooms`, use the coarsest LOD; no copy is tagged with a tile at
+   such a zoom, so the tile has only its own rows. Finer than the finest
+   zoom, read the primary geometry instead: every row with a covering is
+   shown at the finest LOD (Metadata), so the bbox pages alone choose the
+   rows, skipping null pages and null coverings, and their exact WKB is
+   small at those zooms.
 3. The tile's key interval, see Layout 1. Candidate row groups: those whose
    key statistics intersect it, plus the host group, the first group whose
    maximum key is at or past the interval start, or the last group with
@@ -402,18 +467,19 @@ reader serves files without the index and how it reaches analytical rows.
    key page that has one.
 5. Read the LOD column's pages overlapping the own rows and the host,
    merging adjacent pages into one range. Decode each row: an own row with
-   geometry is a feature, and each hosted copy whose tile is this tile is a
-   feature with the copy's row index as its id. A copy's attributes are those
-   it packs. An own feature's attributes are its row's values in the
-   LOD's attribute column, or in the source column cast to the declared type
-   at an LOD without one; the reference reader reads them by row once the
-   tile is decoded, a further request round. In a file with the spatial
-   index read this way, the attribute column holds them on the row of the
-   feature's LOD page at its position among the rows that page shows, so the
-   reader counts the rows with a geometry of their own from the page's
-   first.
+   geometry is a feature, and each copy on the host whose tile is this tile
+   is a feature with the copy's file row index as its id. A copy's
+   attributes are those it packs. An own feature's attributes come from the
+   LOD's attribute column, or, at an LOD the column does not hold, from the
+   source column cast to the declared type; the reference reader reads them
+   by row once the tile is decoded, a further request round. In a file with
+   the spatial index, the value is not on the feature's row (Layout 5): the
+   reader counts the rows with a geometry of their own from the first row of
+   the feature's LOD page, and the feature's position among them, counted
+   from zero, is the row of that page that holds its value.
 6. Points are clipped to the tile; polygons and lines are clipped by the
-   tile encoder. The MVT feature id is the file row index.
+   tile encoder. The feature id in the Mapbox Vector Tile (MVT) is the file
+   row index.
 
 No bbox statistics or pages are read for an LOD tile; the covering serves
 analysis readers and the primary geometry fallback.
@@ -426,8 +492,8 @@ every integer attribute exactly.
 
 ## Choosing zooms
 
-The extension does not fix zooms. Writers SHOULD record the zooms in `zooms`
-and MAY use any rule. [Zooms](../docs/usage.md#zooms) in the writer guide
+The extension does not fix zooms: a writer MAY choose them by any rule, and
+`zooms` records them (Metadata). [Zooms](../docs/usage.md#zooms) in the writer guide
 describes how the reference writer derives them from the data when they are
 not given. It also keeps every row at a zoom whose thinning keeps 99.99% of
 rows or more.
@@ -441,12 +507,13 @@ The `bbox` column is the standard 1.1 covering.
 The LOD column and the attribute column are tile payloads, and an analysis
 of the table MUST leave both out. The LOD column is a struct of binary
 columns in the packed encoding. The attribute column is a struct of typed
-columns that decode as table values and are not: in a file with the spatial
-index a value is on a leading row of its page, not on the row it describes,
-so a query that reads the column pairs its values with other rows and raises
-no error. Overview readers match the values to rows. A query of
-the table takes a row's attribute from the source column, which holds every
-row's on its own row, and a reader can drop both payload columns.
+columns whose values look like table values but are not: in a file with the
+spatial index a value is on a leading row of its page, not on the row it
+describes, so a query that reads the column pairs its values with other rows
+and raises no error. Only a tile reader, which counts the rows each LOD page
+shows (Layout 5), matches the values to rows. A query of the table takes a
+row's attribute from the source column, which holds each row's value on its
+own row, and a reader can drop both payload columns.
 
 The reference writer keeps
 statistics and page indexes on the source's scalar columns, so a filter on

@@ -140,10 +140,10 @@ the URL measures it over the real network instead.
   `columns` and `none`, more for `auto`, where every LOD holds a column per
   kept attribute, and 1.3 GB for PMTiles: roughly 27 GB kept. A build needs
   free disk of about twice its output while it runs.
-- **Time.** About 5 to 10 minutes to derive the source, depending on the link
-  to S3. The Japan build takes 10 minutes on a 64 GB laptop, and the three
-  builds about 10 minutes each; `auto` keeps 17 attributes, the count in the
-  root of the hosted `5503c5a` file, and may take longer. Single tiles take a
+- **Time.** Deriving the source took 5 to 22 minutes, depending on the link
+  to S3. On a 64 GB laptop the Japan `none` build took 9.4 minutes and
+  `auto` 12.2 minutes; `auto` keeps 17 attributes, the count in the root of
+  the hosted `5503c5a` file. Single tiles take a
   few minutes. The session runs 48 replays (4 files, 2 latencies, 2
   connection limits, 3 repeats), a few minutes for Denver and several times
   that for Japan. `--repeat 1` cuts it to a third.

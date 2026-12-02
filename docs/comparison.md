@@ -1,22 +1,32 @@
 # Comparison with other formats
 
-Five readers against the archives behind the [hosted page](#the-hosted-page),
-all derived from the same 53,742,978 Japan building footprints
-([Files](#files) gives their versions, commits and checksums):
+Tiled GeoParquet is one GeoParquet file that holds a dataset's rows as they
+are, beside LOD (level of detail) columns of thinned overview geometry in
+pages aligned to map tiles, and a spatial index in the file's first 16 KiB
+that leads a browser to the pages a tile needs
+([README](../README.md#background), [specification](../spec/SPEC.md)). An
+overview tile also holds boundary copies, features from outside the tile
+that come within a margin of its edge. This page compares five readers on
+the archives behind the [hosted page](#the-hosted-page), all derived from
+the same 53,742,978 Overture building footprints in Japan, taken from the
+file of Esri's Spatially Optimized Parquet example ([Files](#files) gives
+their versions, commits and checksums):
 
 - **Tiled GeoParquet**: [the build described below](#the-tiled-geoparquet-build),
   read through its spatial index.
-- **COGP**: a fresh conversion with the released writer
-  (`--webmerc-minzoom 10`, otherwise defaults), read with `@cogp/reader`
-  the way its MapLibre adapter does.
+- **COGP** (Cloud-Optimized GeoParquet): a fresh conversion with the
+  released writer, read with `@cogp/reader` the way its MapLibre adapter
+  does. The conversion takes the defaults except `--webmerc-minzoom 10`,
+  which starts the levels at zoom 10, as in the file behind COGP's MapLibre
+  demo: level _n_ serves zoom 10 + _n_, and coarser tiles read level 0.
 - **Esri SOP**: Esri's hosted Spatially Optimized Parquet file, read with the
   reference MapLibre reader from its repository, which queries the tile extent
   at the tile's resolution and returns GeoJSON.
 - **Baked PMTiles**: [GeoParquet with baked PMTiles](https://github.com/gsueur/geoparquet-pmtiles),
-  built with its scripts in the order its parcels file was built and read
-  with its MapLibre reader. The archive baked in is the PMTiles file of the
-  next entry cut to the zooms below 14, with zoom 14 tiles of the widest 2%
-  of buildings; from zoom 14 its reader builds tiles from the Parquet rows.
+  built with that repository's scripts and read with its MapLibre reader.
+  The archive baked in is the PMTiles file of the next entry cut to the
+  zooms below 14, with zoom 14 tiles of the widest 2% of buildings; from
+  zoom 14 its reader builds tiles from the Parquet rows.
 - **PMTiles**, the map-delivery reference: tippecanoe 2.82 with
   `-zg -Z 0 --drop-smallest-as-needed --extend-zooms-if-still-dropping`.
 
@@ -26,12 +36,13 @@ public internet from the same S3 bucket. The PMTiles tiles hold `class`,
 `height` and `subtype`, and the baked file serves those tiles through z13, so
 Tiled GeoParquet's tiles are read with the same three
 ([Styled tiles](#styled-tiles)). The COGP and Esri readers read geometry
-only. Bytes are response bodies in decimal megabytes; "next tile" is the tile
-one column east on the same reader. A COGP or Esri cell also names the level
-of its file that the reader read for the tile. Elapsed times are not reported
-for single tiles: one run from one laptop is not a CDN benchmark.
-[Timed first views and moves](#timed-first-views-and-moves) gives medians of
-repeated browser loads for two of the readers.
+only. A tile cell gives bytes, requests and features, then the bytes and
+requests of the next tile, the one a column east on the same reader. Bytes
+are response bodies in decimal megabytes. A COGP or Esri cell also names
+the level of its file that the reader read, in that file's own numbering.
+Each tile was read once, so elapsed times are not reported for single
+tiles; [Timed first views and moves](#timed-first-views-and-moves) gives
+medians of repeated browser loads for two of the readers.
 
 | Reader           | Open            |
 | ---------------- | --------------- |
@@ -45,9 +56,9 @@ A reader opens once per page load, whatever is viewed after it. Tiled
 GeoParquet opens with one request for its 16 KiB index root. COGP and Esri
 SOP open by reading their files' Parquet footers, 1.50 and 2.62 MB. Baked
 PMTiles opens with a 64 KB read of the file's end, which finds the archive,
-two requests for the archive's header and metadata, and the Parquet footer,
-16.37 MB over this file's 3,281 row groups, which its page reads at load for
-the tiles it builds from rows. The Tiled GeoParquet file has a 1.27 MB
+then two requests for the archive's header and metadata. Its page also reads
+the Parquet footer at load, for the tiles it builds from rows: 16.37 MB over
+this file's 3,281 row groups. The Tiled GeoParquet file has a 1.27 MB
 footer, which Parquet tools read and its map reader does not fetch.
 
 | Tile                  | Tiled GeoParquet                              | COGP                            | Esri SOP                             | Baked PMTiles                                 | PMTiles                                       |
@@ -82,7 +93,8 @@ something next to the feature counts.
   its street tiles hold more features than the others.
 - Tiled GeoParquet's thinning budgets were calibrated against PMTiles feature
   counts at z8, z11 and z12 ([the build](#the-tiled-geoparquet-build)), so the
-  two agree within a few percent where both serve native tiles; Tiled
+  two agree within a few percent where both serve native tiles (2.1% at the
+  z8 tile above); Tiled
   GeoParquet's counts run lower because its tiles hold boundary copies only
   within two pixels of the edge. With the same three attributes it reads more
   bytes than PMTiles at z8 and no more from z11, in five to eight requests
@@ -90,9 +102,7 @@ something next to the feature counts.
   the three attribute columns and the rest comes from page layout and
   geometry encoding, not from showing more buildings.
 
-Counts and visual coverage both matter: with different thinning, tile
-buffers and overzoom rules, a smaller response can come from drawing fewer
-buildings. [A pan and zoom path](#a-pan-and-zoom-path) measures whole views
+[A pan and zoom path](#a-pan-and-zoom-path) measures whole views
 for the four readers the hosted page shows.
 
 ## Styled tiles
@@ -145,19 +155,23 @@ totals cover the same path.
 
 By default the readers' requests skip the browser's HTTP cache, so every load
 is a first visit and the times reflect only the network and the reader. The
-released COGP reader always uses the cache. Ticking **Browser cache**
+released COGP reader always uses the cache, so in Chrome its range requests
+to the one file are served one at a time, as described below, and no COGP
+times are reported here. Ticking **Browser cache**
 (`cache=on`) sends every reader's requests through it, so a view opened again
 reads from it. The Tiled GeoParquet reader then puts each range in its URL,
 so its requests run side by side, while the PMTiles library sends all its
 ranges to one URL, which Chrome's cache serves one request at a time
 ([Requests](../js/README.md#requests)).
 
-The style menu leaves out `id` (`hide=id` in the page's query string):
-looked up for a zoomed-out view, that column of unique strings reads hundreds
-of megabytes, 429 MB for one zoom 8 tile. The Esri reference reader returns
-geometry without source attributes, so its pane is styled by geometry only,
-shows that reader's feature limit, and reports a first-view time that runs
-until the data is drawn.
+The style menu leaves out `id` (`hide=id` in the page's query string). A
+column that is not an attribute is read from the table's pages that hold the
+tile's rows, and for that column of unique strings one zoom 8 tile reads
+429 MB. The Esri reference reader returns geometry without source
+attributes, so its pane is styled by geometry only and shows that reader's
+feature limit. Every pane times a first view from the request for its file
+until its map is idle; the Esri reader loads data outside MapLibre's tiles,
+so its pane also waits for the reader to report the data ready.
 
 ## A pan and zoom path
 
@@ -194,7 +208,10 @@ since the page loaded.
 
 The time for a first view is measured from the request for the file until the
 map is idle. The page makes its maps while the Tiled GeoParquet file opens,
-and adds each reader's source to a map that is already running. The table
+and adds each reader's source to a map that is already running. The Tiled
+GeoParquet time therefore starts before its map exists and holds any part of
+the map's startup that outlasts the open; the PMTiles time starts once its
+map has been made. The table
 gives medians of nine loads from S3 on 2026-11-17, for the two readers that
 the page shows by default. Each load used a new browser profile with one
 reader on the page, in headless Chrome at 1280 by 900 with software
@@ -203,7 +220,9 @@ rendering, both readers styled by `height` with the same colour stops
 empty cache, so the cache-on columns show a first visit through the cache and
 not a reopened view. The Tokyo views are centred on 139.76, 35.68 and the
 Shibuya view on 139.7, 35.66 (`center=139.76,35.68&zoom=8`). The laptop that
-ran them was 60 to 80 ms from the bucket's region by ping.
+ran them was 60 to 80 ms from the bucket's region by ping, and S3 sent the
+first byte of a range about 0.1 s after the request for each of the five
+files, whatever the file's size.
 
 | View        | Tiled GeoParquet, cache off | PMTiles, cache off | Tiled GeoParquet, cache on | PMTiles, cache on |
 | ----------- | --------------------------: | -----------------: | -------------------------: | ----------------: |
@@ -212,8 +231,8 @@ ran them was 60 to 80 ms from the bucket's region by ping.
 | Shibuya z13 |                      1.43 s |             1.20 s |                     1.49 s |            2.52 s |
 
 With the cache on, PMTiles took 1.1 to 1.3 s longer at z11 and z13 than with
-it off. The cache is the only difference between those two columns, and
-Chrome's cache handles the library's range requests to one URL one at a time.
+it off, the only difference between those two columns
+([The hosted page](#the-hosted-page) gives the reason).
 
 A first view takes each reader three rounds of requests: the head of the
 file, a piece of its index or directory, then the data. With the cache off at
@@ -251,23 +270,17 @@ tile requests of PMTiles, 1.7 MB in all, took 0.3 s after theirs. The zoom
 out and the two jumps, where the gap is widest, are the moves with the
 largest responses.
 
-S3 serves these files over HTTP/1.1, and Chrome opens at most six connections
-to one host, so readers loaded on the same page share those six. With the
-cache off and the two readers side by side in half-width panes, the first
-view of Tiled GeoParquet took up to 0.3 s longer than the same half-width
-pane loaded alone. That of PMTiles took up to 0.25 s less: its requests
-used connections the other reader had opened, and opened one or none of
-their own against four when it loaded alone. PMTiles finished first in every
-view, both alone and together. To time one reader, load it alone.
-
-S3 sent the first byte of a range about 0.1 s after the request for each of
-the five files, whatever the file's size. Stores differ in this. Copies of
-the five files on Cloudflare R2, timed the same day, sent it in about 0.15 s
-for the 1.3 GB PMTiles archive and in 0.2 to 0.3 s for the four files of 6 to
-9 GB, a difference a reader of one of the larger files would pay in every
-round of requests.
+S3 serves these files over HTTP/1.1, and Chrome opens at most six
+connections to one host, so readers on the same page share six. Side by side
+with the cache off, the first view of Tiled GeoParquet took up to 0.3 s
+longer than alone and that of PMTiles up to 0.25 s less, on connections the
+other reader had opened. PMTiles finished first in every view either way; to
+time one reader, load it alone.
 
 ## What each format stores
+
+The table adds tylertoo, which is not measured here
+([Relation to other proposals](#relation-to-other-proposals)).
 
 | Format           | Row layout                                      | Which rows at coarse zooms                                         | How a tile is found                                           | Overview geometry                                                                               |
 | ---------------- | ----------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -304,9 +317,10 @@ the table above, they differ from Tiled GeoParquet as follows:
 - **tylertoo** ([geoparquet-io/tylertoo](https://github.com/geoparquet-io/tylertoo))
   declares its overview rows in `geo:overviews` metadata and writes them once
   per level or partitioned. Its planned overview specification
-  ([issue 840](https://github.com/geoparquet-io/tylertoo/issues/840)) follows
-  COGP's layout, with a struct column of one nullable child per level, WKB
-  first, where an empty child means the row draws nothing at that level.
+  ([issue 840](https://github.com/geoparquet-io/tylertoo/issues/840)) takes
+  COGP's layout: each row once, levels as row-group prefixes, and an overview
+  struct column with one nullable child per level, WKB first, where an empty
+  child means the row draws nothing at that level.
   Tiled GeoParquet also records each level in nullable columns, and adds an
   index over their pages that a reader uses without the footer.
 - **GeoParquet with baked PMTiles** ([gsueur/geoparquet-pmtiles](https://github.com/gsueur/geoparquet-pmtiles))
@@ -329,23 +343,27 @@ the table above, they differ from Tiled GeoParquet as follows:
   on a power-of-two scale ladder, under a `geodisplay` key.
 - **GeoParquet 2.0** (2.0.0) keeps the primary geometry as WKB, as 1.1 does,
   but requires Parquet's `GEOMETRY` or `GEOGRAPHY` type on it and allows no
-  other encoding, which is why Tiled GeoParquet's GeoArrow-shaped layout
-  appears only in the LOD columns. 2.0 keeps the bbox covering optional:
-  Parquet's geospatial statistics bound a row group, and the covering's page
-  index bounds a page. Tiled GeoParquet stays on 1.1 because its writer
-  stores the WKB without the `GEOMETRY` type.
+  other encoding. Tiled GeoParquet declares 1.1, because its writer stores
+  the WKB without the `GEOMETRY` type, and keeps its integer-grid overview
+  geometry as packed binary in the LOD columns, which are not GeoParquet
+  geometry columns. 2.0 keeps the bbox covering optional: Parquet's
+  geospatial statistics bound a row group, and the covering's page index
+  bounds a page.
 
 ## The Tiled GeoParquet build
 
-The build applies `drop_smallest` followed by `tiny_polygons`, and keeps the
-writer's default attributes for styling, 17 of the source's columns
+The build applies `drop_smallest` followed by `tiny_polygons`
+([thinning](usage.md#thinning)), and keeps the writer's default attributes for styling, 17 of the source's columns
 ([Attributes](usage.md#attributes)). It uses one Hilbert order, full detail
 from z14 in one LOD serving z14 and z15, 16 KiB pages for the source columns
 and 64 KiB overview pages. Past z15 the reader draws the primary geometry;
 the hosted page's source has `maxzoom` 15, so MapLibre overzooms z15 there.
 Its estimated-byte budgets were calibrated against PMTiles feature counts at
-z8, z11 and z12, where its tiles, boundary copies included, hold 2.2 to
-4.7% fewer features than the PMTiles tiles. These budgets are Japan-specific construction choices,
+z8, z11 and z12: each budget was scaled by the ratio of PMTiles to Tiled
+GeoParquet features on sample tiles of an uncalibrated build. Summed over
+the calibration and validation tiles of `benchmarks/dropping/`, its tiles,
+boundary copies included, hold 2.2 to 4.7% fewer features than the PMTiles
+tiles at those zooms; single tiles differ more or less. These budgets are Japan-specific construction choices,
 not format requirements or general library defaults.
 [`benchmarks/dropping/`](../benchmarks/dropping/README.md) has the budgets,
 the density profiles and the integrity checks.
@@ -355,7 +373,8 @@ the density profiles and the integrity checks.
 Objects live under `tiled-geoparquet/releases/<tag>/` in the
 `carbonplan-share` S3 bucket, in us-west-2. The tag is the commit whose recipe
 produced the object: `5503c5a` built the GeoParquet file with
-`benchmarks/write-japan-tippecanoe.py`; `d51954c` built the baked-PMTiles
+`benchmarks/write-japan-tippecanoe.py`, named for the tippecanoe archive
+whose display density it matches; `d51954c` built the baked-PMTiles
 file with `benchmarks/baked-pmtiles/build.py`; the PMTiles and COGP archives
 were converted at `6c3a4f9`, and the Esri SOP file, uploaded at that release,
 is Esri's original.
@@ -368,9 +387,8 @@ is Esri's original.
 | Esri SOP      | `6c3a4f9` | 6,177,950,661 | `6224bdf08e1915e367baa61ee566f650` |
 | Baked PMTiles | `d51954c` | 6,337,852,318 | `08388a4ba5add01de04cf4bcb8cd9477` |
 
-The GeoParquet file is 6.42 GB, against 4.84 GB for the analytical source
-and 1.30 GB for PMTiles. The files offer different capabilities, so a file's
-full size says nothing about what a view transfers.
+The analytical source of these files is 4.84 GB. A file's size says nothing
+about what a view transfers.
 
 - [GeoParquet](https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/5503c5a/japan_buildings.parquet)
 - [PMTiles](https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/6c3a4f9/japan_buildings.pmtiles)
@@ -413,9 +431,15 @@ BASE=${R}6c3a4f9/ LOD=${R}5503c5a/japan_buildings.parquet \
   node test/compare-readers.mjs
 ```
 
+`BASE` is the folder of the PMTiles archive and Esri's SOP file, which the
+harness reads as `japan_buildings.pmtiles` and `japan_buildings.sop.parquet`
+there; the Esri file at `6c3a4f9` is Esri's original ([Files](#files)).
 `SKIP=cogp,esri,baked` leaves readers out, and the baked reader's two bundles
 are needed only when it runs. Without `PROPERTIES` Tiled GeoParquet's tiles
 are read geometry only, the first column of [styled tiles](#styled-tiles).
 [Files](#files) lists the archives, their sizes and checksums, and
 [demo/README.md](../demo/README.md#the-hosted-page) has the steps that
-rebuild the hosted page.
+rebuild the hosted page. The pan-and-zoom path and the timed tables are not
+scripted in this repository: they come from runs of the hosted page in
+headless Chrome, and the page's counters and query parameters repeat a run
+by hand.
