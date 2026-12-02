@@ -3,9 +3,14 @@
 [![CI](https://github.com/Shane98c/tiled-geoparquet/actions/workflows/ci.yml/badge.svg)](https://github.com/Shane98c/tiled-geoparquet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-JavaScript reader for Tiled GeoParquet. Reads the Tiled GeoParquet layout and
-spatial page index emitted by the writer; generates Mapbox Vector Tiles for
-any map library. Experimental, for format draft 0.2.0. See the
+JavaScript reader for Tiled GeoParquet, which keeps each feature's source
+geometry and columns in one GeoParquet file beside overviews: thinned,
+quantized copies of the geometry at each level of detail (LOD), each serving
+one or more zooms. The API calls the source geometry primary. Some source
+columns are also kept as attributes, a column per zoom level that a tile
+reads only when a source's `properties` names the attribute. The reader finds a tile's pages
+through the file's spatial index and generates Mapbox Vector Tiles for any
+map library. Experimental, for format draft 0.2.0. See the
 [repository README](../README.md), the [specification](../spec/SPEC.md) and
 the [writer guide](../docs/usage.md) for format status, construction,
 limitations, and measurements.
@@ -34,7 +39,7 @@ const mvt = await renderTile(reader, z, x, y, { properties: ['height'] })
 ```
 
 `coalescing` merges nearby byte ranges into one request. A tile holds the
-attributes and source columns `properties` names. Without it a tile holds
+attributes and source columns named in `properties`; without it a tile holds
 geometry only, in every entry point and the tile server alike.
 
 ### in a MapLibre app
@@ -58,16 +63,17 @@ const row = await readRow(url, feature.id, ['name', 'risk'])
 ```
 
 `sourceUrl(config, { maxzoom })` names the file as a source by a
-`tiled-geoparquet://` URL, as a PMTiles archive is named by a URL. MapLibre asks the registered protocol for the
-source when it is added, which opens the file and gives the source its bounds
-and zoom range, so the page awaits nothing. `await vectorSource(config)` returns
-the same source as an object, for a page that needs those limits itself.
-A config also takes `pointLayer` for point datasets.
+`tiled-geoparquet://` URL, as a PMTiles archive is named by a URL. MapLibre
+requests the source from the registered protocol when it is added, which
+opens the file and gives the source its bounds and zoom range, so the page
+needs no `await` before adding it. `await vectorSource(config)` returns the
+same source as an object, for a page that needs those limits itself. A config
+also takes `pointLayer` for point datasets.
 
 The zoom range:
 
 - `maxzoom` is the finest LOD zoom. Past it the map overzooms that LOD's
-  tiles, as it does a PMTiles archive, and requests nothing more.
+  tiles, as it does a PMTiles archive, without further requests.
 - A higher `maxzoom`, as in `sourceUrl(config, { maxzoom: 18 })`, draws the
   exact primary geometry from the finest LOD zoom up to it. A cold tile there
   reads 230 to 650 KB in up to five requests on a file of US buildings, where
@@ -153,7 +159,7 @@ native clients, read the tiles [over HTTP](#serving-tiles-over-http).
 
 Serve immutable files with HTTP Range support and CORS, which a suitably
 configured object store can do. A file with the spatial index opens with one
-request for its first 16 KiB, and no tile reads its footer.
+request for its first 16 KiB, and tiles never read its footer.
 
 The tiles entry point requires the distributed `worker.js` and its imports to
 remain available to your bundler. zstd pages decode with WebAssembly,
@@ -163,27 +169,31 @@ decode in JavaScript, about three times slower.
 
 Tiles are decoded and encoded in a worker pool, two workers by default and
 one on a device with two cores or fewer. `setWorkerCount(1 | 2 | 3 | 4)` from
-the tiles entry point overrides its size before the first call to `prefetch`, `readMetadata`, `registerProtocol`
-or `fetchTile`. Four helps dense viewports but costs more memory.
+the tiles entry point sets its size. Call it before the worker starts, which
+is at the first `prefetch`, `readMetadata`, `vectorSource`, `fetchTile` or
+`readRow`, or when MapLibre first opens a source through `registerProtocol`;
+after that it raises an error. Four helps dense viewports but costs more
+memory.
 
 ### requests
 
 A tile's requests go out together. Two options of `httpSource`, which
 `setSourceOptions({ cache, rangeParam })` sets for the tiles entry point
-before a file opens, decide how they meet the browser's HTTP cache:
+before a file opens, decide how they use the browser's HTTP cache:
 
-- `cache`, the cache mode of every request, is `no-store` by default. Chrome's HTTP
-  cache has one request of a URL in flight at a time, so range requests to
-  one file sent through it are answered in sequence. Past the cache they run
-  side by side, and a view opened again reads from the network.
-  `cache: 'default'` keeps the cache.
-- `rangeParam`, unset by default, names a query parameter that carries each request's
-  range, as in `?range=20000-20009`. Every range then has a URL of its own,
-  so requests run side by side through the cache and a later visit reads
-  from it. On the Japan buildings in Chrome from S3, views opened again took
-  0.33 to 0.41 s with it and 0.62 to 1.11 s past the cache. The server has to
-  ignore the parameter, as S3 and R2 do, and a signed URL does not survive
-  one. Use it for a file that never changes at its URL.
+- `cache` is the cache mode of every request: `'no-store'` by default, or
+  `'default'` when `rangeParam` is set. By default, then, a tile's requests
+  skip the cache. Chrome's HTTP cache has one request of a URL in flight at
+  a time, so range requests to one file sent through it run in sequence.
+  With `'no-store'` they run side by side, and a view opened again reads
+  from the network. `cache: 'default'` keeps the cache.
+- `rangeParam`, unset by default, names a query parameter that carries each
+  request's range, as in `?range=20000-20009`. Every range then has a URL of
+  its own, so requests run side by side through the cache and a later visit
+  reads from it (on the Japan buildings in Chrome from S3, views opened again
+  took 0.33 to 0.41 s with it and 0.62 to 1.11 s past the cache). The server
+  has to ignore the parameter, as S3 and R2 do, and a signed URL stops
+  working with it added. Use it for a file that never changes at its URL.
 
 ### serving tiles over HTTP
 
@@ -213,13 +223,13 @@ Serving buildings.lod.parquet
 
 `/{z}/{x}/{y}.mvt` (or `.pbf`) is the tile `renderTile` gives, and
 `/tiles.json` is TileJSON 3.0.0. A tile with no features is a 200 holding an
-empty layer. Tiles are gzipped for clients that accept gzip, and every
-response carries `Access-Control-Allow-Origin: *`. The command reads a local
+empty layer. Tiles of 1,024 bytes or more are gzipped for clients that
+accept gzip, and every response carries `Access-Control-Allow-Origin: *`. The command reads a local
 file as it was at startup, so restart it after rebuilding the file.
 
 The same service is `tileHandler(reader, options)` from
-`tiled-geoparquet/server`, a function from a `Request` to a `Response` that
-imports nothing from Node, so it is also the fetch handler of `Bun.serve` or
+`tiled-geoparquet/server`, a function from a `Request` to a `Response` with
+no Node.js imports, so it is also the fetch handler of `Bun.serve` or
 `Deno.serve`:
 
 ```js
@@ -233,14 +243,15 @@ const handler = tileHandler(reader, { layer: 'buildings', properties: ['height']
 createServer(nodeListener(handler)).listen(8080, '127.0.0.1')
 ```
 
-Its options are `layer`, `properties` and `maxzoom` as above, `base` for the
-path it is mounted under, `publicUrl`, and `compress: false` where a proxy or
-CDN in front compresses.
+Besides the command's options (`layer`, `properties`, `maxzoom`,
+`publicUrl`), it takes `base`, the path it is mounted under, and
+`compress: false` where a proxy or CDN in front compresses.
 
-Cloudflare Workers refuses one request the I/O objects of another, so a
-Worker opens the reader inside each request, at one more 16 KiB range request
-per tile. It passes `cache: 'default'` so that the request names no cache
-mode, which a Worker with a compatibility date before 2024-11-11 refuses:
+Cloudflare Workers does not let one request use the I/O objects of another,
+so a Worker opens the reader inside each request, at one more 16 KiB range
+request per tile. It passes `cache: 'default'`, which sends each request without a
+cache option, since a Worker with a compatibility date before 2024-11-11
+rejects one:
 
 ```js
 import { coalescing, httpSource, openReader } from 'tiled-geoparquet'
@@ -256,11 +267,12 @@ export default {
 
 ### reader behaviour
 
-The reader caches up to 16 MiB of compressed data pages and 128 nodes of each
-directory kind, and retains up to 64 decoded tiles within an estimated
-32 MiB. The sizes are fixed. A style change on a loaded view reuses decoded
-geometry and fetches only the new attribute. Neighbouring tiles share pending
-fetches, and work whose last consumer leaves is cancelled.
+The reader caches up to 16 MiB of compressed data pages and up to 128 nodes
+of each kind of directory, such as the overview and attribute directories,
+and retains up to 64 decoded tiles within an estimated 32 MiB. The sizes are
+fixed. A style change on a loaded view reuses decoded geometry and fetches
+only the new attribute. Neighbouring tiles share pending fetches, and a fetch
+is cancelled once every tile waiting on it has been cancelled.
 
 ### plain GeoParquet
 
@@ -306,8 +318,8 @@ buffers, hierarchy offsets, source row IDs and attributes.
   converts a batch to longitude/latitude.
 - Primary queries return the original WKB as `Float64Array` in
   longitude/latitude, with the source attributes.
-- A query enumerates the intersecting tiles, up to 256 by default; see the
-  `maxTiles` option.
+- A query reads at most 256 intersecting tiles by default and raises an
+  error past that; `maxTiles` in the `readFeatures` query raises the limit.
 - `batchToGeoJSON` is intended for small results. `batchToGeoArrow` produces
   an Arrow IPC stream, in which nested and mixed attributes become display
   strings. `batchToMvt` clips the batch to one tile with the encoder
@@ -325,29 +337,11 @@ map keys, out-of-range list indexes and null ancestors return `null`.
 
 ## demo
 
-```sh
-npm run demo:compare -- --lod /path/buildings.lod.parquet
-```
-
-That bundles the reader and serves `demo/compare.html` at
-`http://127.0.0.1:8094`, opened on the whole extent of the file. `--center
-lon,lat` and `--zoom` set another view. `--pmtiles /path/buildings.pmtiles`
-adds a pane that reads a PMTiles archive of the same data, and `--cogp` and
-`--esri` add the other readers.
-
-The page is the one hosted at <https://tiled-geoparquet.pages.dev/>, and
-[the comparison](../docs/comparison.md#the-hosted-page) explains its
-counters. Its query parameters:
-
-- `style=class` sets the style that the page opens with.
-- `hide=id` leaves a column out of the style menu.
-- `stops=name:0,10,40` sets the colour stops for a number.
-- `basemap=1` adds a basemap.
-
-A deck.gl example is hosted at <https://tiled-geoparquet.pages.dev/deck/> and
-runs locally at `http://127.0.0.1:8094/demo/deck/index.html` after
-`npm run demo:compare`, where it opens the `--lod` file. It feeds `batchToGeoArrow` output to the GeoArrow deck.gl
-layers.
+The [hosted comparison](https://tiled-geoparquet.pages.dev/) draws this
+reader beside PMTiles and other GeoParquet overview readers, and the
+[deck.gl example](https://tiled-geoparquet.pages.dev/deck/) feeds
+`batchToGeoArrow` output to the GeoArrow deck.gl layers.
+[demo/README.md](../demo/README.md) runs both locally.
 
 ## license
 

@@ -18,10 +18,11 @@ npm --prefix js run demo:bundle
 ```
 
 Build JavaScript before running pytest: Python integration tests invoke the JS
-reader against generated fixtures. The standalone JS spill test skips without
-a fixture; pytest supplies one and checks it. Tests generate their own small
-data and do not need the Japan archives. DuckDB may download its spatial
-extension on first use. CI runs both language suites and bundles the demo.
+reader against generated fixtures. The JS boundary-copy test
+(`js/test/spill.test.mjs`) skips without a fixture in `npm --prefix js test`;
+pytest supplies one and checks it. Tests generate their own small data and do
+not need the Japan archives. DuckDB may download its spatial extension on
+first use. CI runs both language suites and bundles the demo.
 
 For a build smoke test without an external dataset:
 
@@ -34,63 +35,11 @@ This creates 5,000 synthetic rectangles to check the build pipeline, not to
 demonstrate realistic map performance. Choose a fresh output directory; the
 example does not overwrite existing files.
 
-For a local comparison with your own archives:
-
-```sh
-npm --prefix js run demo:compare -- --lod /path/indexed.parquet --pmtiles /path/baseline.pmtiles
-```
-
-`--pmtiles` is optional, and `--cogp` and `--esri` paths enable the other
-readers; the [reader guide](js/README.md#demo) describes the page. For a scripted
-five-reader measurement, see
+To compare your own files with PMTiles and the other readers in a browser,
+see [demo/README.md](demo/README.md), which also has the build and
+deployment steps of the [hosted page](https://tiled-geoparquet.pages.dev/).
+For a scripted five-reader measurement, see
 [the comparison page](docs/comparison.md#reproducing).
-
-## The hosted page
-
-The public comparison at <https://tiled-geoparquet.pages.dev/> is a static
-build of `demo/` pointed at the hosted files
-([Files](docs/comparison.md#files)). Deploying it needs write access to the
-Cloudflare Pages project, and uploading a file needs write access to the S3
-bucket. From the repository root, bundle the reader and build a separate
-static folder:
-
-```sh
-npm --prefix js run demo:bundle
-node demo/build-share.mjs \
-  --out /private/tmp/tiled-geoparquet-share \
-  --url https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/5503c5a/japan_buildings.parquet \
-  --pmtiles https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/6c3a4f9/japan_buildings.pmtiles \
-  --cogp https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/6c3a4f9/japan_buildings.cogp-2.2.2.parquet \
-  --esri https://carbonplan-share.s3.us-west-2.amazonaws.com/tiled-geoparquet/releases/6c3a4f9/japan_buildings.sop.parquet \
-  --release 5503c5a \
-  --hide id \
-  --style class \
-  --domains demo/japan-domains.json
-wrangler pages deploy /private/tmp/tiled-geoparquet-share \
-  --project-name tiled-geoparquet --branch main
-```
-
-The `--domains` option takes a JSON file of fixed colour scales.
-`demo/japan-domains.json` sets the scales for `facade_color` and `roof_color`.
-These two columns in the style menu are looked up in the table, so the
-GeoParquet file has no summary for them. `demo/domains.py` prints scales for
-the columns without a summary, so generate the JSON from a local copy of the
-file with `uv run python demo/domains.py japan_buildings.parquet > demo/japan-domains.json`.
-
-`demo/build-share.mjs` supplies public defaults only when query parameters are absent, so
-links can override the initial view, style, or datasets. It leaves the local
-demo configuration unchanged. Upload new datasets under a new release prefix instead
-of replacing immutable objects:
-
-```sh
-aws s3 cp japan_buildings.parquet \
-  s3://carbonplan-share/tiled-geoparquet/releases/<tag>/japan_buildings.parquet \
-  --cache-control "public, max-age=31536000, immutable"
-```
-
-Upload with `aws s3 cp`, which sends 8 MiB parts: three of these files
-uploaded by rclone in 64 MiB parts answered each request about 0.06 s later
-than the same bytes in 8 MiB parts.
 
 ## Changes and reports
 

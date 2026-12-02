@@ -1,78 +1,47 @@
-# Attributes: acceptance test
+# attribute acceptance test
 
 These scripts measure what attributes cost a map. An attribute
-(`write(..., attributes=[...])`, by default every cheap column) is stored as a
-typed Parquet column per LOD, fetched only when a style uses it. The scripts
-build the variants from one source with one thinning recipe and measure them
-against each other and against PMTiles. They then print pass or fail against
-the thresholds at the top of `verdict.mjs`.
+(`write(..., attributes=[...])`) is stored as a typed Parquet column per LOD
+and fetched only when a style uses it. The scripts build three variants from
+one source with one thinning recipe, measure them against each other and
+against PMTiles, and print pass or fail against the thresholds at the top of
+`verdict.mjs`.
 
-| Variant   | Writer options                                                                                             |
-| --------- | ---------------------------------------------------------------------------------------------------------- |
-| `columns` | `attributes=ATTRIBUTES`                                                                                    |
-| `auto`    | the writer's default, `attributes='auto'`: every numeric, boolean and low-cardinality string source column |
-| `none`    | `attributes=()`: no attributes, the geometry-only reference                                                |
+| Variant   | Writer options                                                                                                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `columns` | `attributes=ATTRIBUTES`                                                                                                                                                                                                   |
+| `auto`    | the writer's default, `attributes='auto'`: every number and boolean column except an integer column whose distinct values exceed half its values, such as an id, and every string column with at most 256 distinct values |
+| `none`    | `attributes=()`: no attributes, the geometry-only reference                                                                                                                                                               |
 
 For Japan, `ATTRIBUTES` is `height,class`, and the attribute only `auto`
-keeps is `subtype`.
+keeps is `subtype`. The integer rule is `AUTO_ID_SHARE` in
+`python/tiled_geoparquet/writer.py`. `build-variants.py --explicit-auto`
+passes `auto` as a list from its own `cheap_columns` instead, which keeps
+every integer column, ids included, so on a source with a mostly distinct
+integer column the two `auto` builds differ.
 
-## Scripts
+## scripts
 
-- `derive-source.py FILE OUT [--check ORIGINAL]` writes a GeoParquet source
-  for the writer from one of this project's files. It drops the covering
-  `bbox`, the key column, the `lod` column and any attribute-column struct,
-  and their `geo` metadata. `FILE` can be a local path or an http(s) URL. A URL
-  is read with range requests one row group at a time. Memory stays near one
-  row group, and the output is the only file written. `--check` compares the
-  result with an original source: the same columns and types in any order,
-  and the same rows as a multiset.
-- `build-variants.py SRC OUT_DIR --recipe denver|japan [--attributes height,class] [--variants ...] [--repeat N]`
-  writes `OUT_DIR/<variant>.parquet`, each variant's writer log as
-  `<variant>.log`, and `builds.json`. `builds.json` holds the build time
-  (fastest of `--repeat` runs), the writer options and the compressed bytes
-  of every column group: LOD geometry, attribute columns by attribute and by
-  LOD, covering, key, source columns, and everything else (footer, page
-  indexes, the spatial index root and directories, with the directory and root
-  bytes from the log). The `japan` recipe is `write-japan-tippecanoe.py`'s
-  options in one `write` call. The `denver` recipe is
-  `chain(drop_smallest(850_000), tiny_polygons())` with 8 workers.
-  `--explicit-auto` passes `auto` as an explicit list of the cheap columns.
-- `single-tiles.mjs --dir OUT_DIR [--pmtiles FILE_OR_URL] [--scenario japan]`
-  opens a fresh reader for each named tile, variant and style. It then reads
-  the tile (`cold`), and the tile east of it on the same reader (`next`).
-  Another fresh reader first reads, in the same style, the tile four columns
-  west and four rows south, then the tile (`warm`): a tile in a new area on a
-  reader whose directories that style has already used. There are three
-  styles: geometry only, an attribute `columns` keeps (`--named`, default
-  `height`) and one only `auto` keeps (`--other`, default `subtype`). Each read records requests, rounds, bytes and features. A round
-  is one level of requests that had to wait on an earlier one. Every request
-  is delayed `--latency` ms (default 20), so rounds count the same on local
-  files as over a network. Use 0 for remote URLs. PMTiles is read for each
-  tile at its zoom, or at its maximum zoom past that. The script writes
-  `single-tiles.json`.
-- `session.mjs --dir OUT_DIR [--pmtiles FILE_OR_URL] [--latency 0,100] [--connections 0,6] [--repeat 3]`
-  replays the scenario's route without a browser. The route is a list of
-  viewports (centre, zoom, size in pixels), some of which switch the style.
-  Each viewport becomes the 512-px tiles MapLibre would request, all at once,
-  and the step ends when the last tile arrives. For each step the script
-  reports requests, bytes, rounds and elapsed time, then the totals, for every
-  combination of added latency and per-host connection limit (0 means none).
-  Each run is a fresh process, and the run with the median total time is
-  kept. The script writes `session.json`.
-- `verdict.mjs --dir OUT_DIR` prints pass or fail from whatever results are in
-  the directory. The two measurement scripts also print it at the end.
-- `check-session.mjs --file label=path --step N` checks one step of the session
-  model against independent measurements, as described in
-  [Session check](#session-check).
-- `lib.mjs` is shared code: the counting byte source, tile arithmetic and MVT
-  feature counts. `scenarios/` holds the named tiles and routes for Japan and
-  Denver; `--scenario` also takes a path to a JSON file.
+| Script              | Inputs and flags                                                                                                                                              | Output                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derive-source.py`  | `FILE OUT [--check ORIGINAL]`; `FILE` is a local path, or an http(s) URL read one row group at a time                                                         | `OUT`, a source for the writer without the map columns and their `geo` metadata; `--check` compares it with an original source                                                         |
+| `build-variants.py` | `SRC OUT_DIR --recipe denver\|japan [--attributes height,class] [--variants ...] [--repeat N] [--workers N] [--memory-limit LIMIT] [--explicit-auto]`         | `OUT_DIR/<variant>.parquet`, `<variant>.log`, and `builds.json` with build times (fastest of `--repeat`), writer options and compressed bytes per column group                         |
+| `single-tiles.mjs`  | `--dir OUT_DIR [--pmtiles FILE_OR_URL] [--scenario japan\|denver\|PATH] [--named height] [--other subtype] [--latency 20]`; use `--latency 0` for remote URLs | `single-tiles.json`: requests, rounds, bytes and features of each named tile, variant and style, read `cold`, `next` and `warm`, and of PMTiles at the tile's zoom or its maximum zoom |
+| `session.mjs`       | `--dir OUT_DIR [--pmtiles ...] [--scenario ...] [--latency 0,100] [--connections 0,6] [--repeat 3]`                                                           | `session.json`: requests, bytes, rounds and time per step and in total, for each latency and per-host connection limit (0 means none), from the run with the median total time         |
+| `check-session.mjs` | `--file label=PATH --step N [--scenario ...] [--latency 100]`                                                                                                 | a printed check of one step, see [session check](#session-check)                                                                                                                       |
+| `verdict.mjs`       | `--dir OUT_DIR [--scenario ...]`                                                                                                                              | pass or fail, printed, from whatever results are in the directory; the two measurement scripts print it too                                                                            |
+| `lib.mjs`           |                                                                                                                                                               | shared code: the counting byte source, tile arithmetic, MVT feature counts and the common options                                                                                      |
 
-The Node scripts import the built reader from `js/dist` and the `pmtiles`
-package from `js/node_modules`. A local path and an http(s) URL go through the
-same reader code: a local file is served from disk behind a stand-in `fetch`.
+The header comment of each script gives its full options and what it
+measures. `scenarios/` holds the named tiles and routes for Japan and Denver;
+`--scenario` also takes a path to a JSON file. The `japan` recipe is
+`write-japan-tippecanoe.py`'s options in one `write` call, and the `denver`
+recipe is `chain(drop_smallest(850_000), tiny_polygons())` with 8 workers.
+The Node scripts import the built reader from `js/dist` and `pmtiles` from
+`js/node_modules`, and serve a local file from disk behind a stand-in
+`fetch`, so a path and a URL take the same reader code.
 
-### Thresholds
+### thresholds
 
 At the top of `verdict.mjs`. Every threshold is on read time: requests,
 rounds and bytes. "Within x" means at most x heavier or slower, so a lighter
@@ -88,71 +57,57 @@ or faster result always passes.
 - Session at 100 ms per request, at every connection limit the session ran:
   `auto` no slower than `columns` in total, with every step reported.
 
-File size and build time are reported, not checked. Dense zooms are the zooms
-at which `columns.log` shows every row (the "rows shown at each zoom" line). If
-that line is missing, the scenario's `dense_from` is used.
+File size and build time are reported but not checked. In the output of the
+same-rounds check, `verdict.mjs` marks a zoom `(dense)` when `columns.log`
+shows every row at it (the "rows shown at each zoom" line), or, without that
+line, from the scenario's `dense_from`. No threshold depends on it.
 
-## Session model
+## session model
 
-A Tiled GeoParquet file is served by the reader's own worker module
-(`js/dist/worker.js`), loaded into the script's process with one CPU worker.
-Its readers, its cache of decoded tiles and its handling of attributes and
-source columns are therefore the map's own. PMTiles is read with the
-`pmtiles` package, the way its MapLibre protocol reads it. On the map side:
+`session.mjs` serves a Tiled GeoParquet file through the reader's own worker
+module (`js/dist/worker.js`) with one CPU worker, so its readers, tile cache
+and attribute handling are the map's own; it reads PMTiles with the
+`pmtiles` package, as its MapLibre protocol does. On the map side:
 
 - The tiles requested are those whose extent meets the viewport, at the view
   zoom rounded down and held to the source's zoom range, so past `maxzoom` the
   map overzooms. Tiles outside the source's bounds are skipped.
 - MapLibre's tile cache per source is modelled at its default size, five
   viewports' worth of tiles. A style switch on a Tiled GeoParquet source
-  changes its tile URL (`setTiles`, as `demo/compare.html` does), which
-  empties that cache. On PMTiles a style switch only repaints the tiles
-  already held.
-- The added latency delays every request in the byte source. The connection
-  limit queues requests per host past N in flight.
+  changes its URL (`setUrl`, as `demo/compare.html` does), which empties that
+  cache. On PMTiles a style switch only repaints the tiles already held.
+- The added latency delays every request in the byte source, and the
+  connection limit queues requests per host past N in flight.
 
 Left out, any of which could move a close verdict:
 
-- **CPU.** One thread does the reader's decoding and MVT encoding. The browser
-  spreads that work over up to two helper workers, so these runs overstate
-  CPU's share of elapsed time. MapLibre's own parsing, layout and drawing are
-  not counted for either format, and both formats' tiles go through them. The
-  0 ms runs show roughly how much of each total is CPU.
+- **CPU.** One thread decodes and encodes MVT, where the browser uses up to
+  two helper workers, so these runs overstate CPU's share of elapsed time.
+  MapLibre's parsing, layout and drawing are not counted for either format.
+  The 0 ms runs show roughly how much of each total is CPU.
 - **Animation and cancellation.** Each viewport is a jump (`jumpTo`), and each
-  step waits for every tile before the next begins. A pan or zoom animation
-  asks for tiles at intermediate views and cancels the ones it leaves behind.
-  MapLibre also prefetches lower zooms during zoom animations. None of this
-  happens here.
-- **Network.** Latency is the same fixed delay for every request, with no
-  bandwidth limit, no variation, no TCP or TLS setup, and no HTTP cache
-  between visits. A per-host limit of 6 stands for HTTP/1.1. Leave it at 0
-  for HTTP/2, which multiplexes.
+  step waits for every tile. A pan or zoom animation requests tiles at
+  intermediate views and cancels the ones it leaves behind, and MapLibre
+  prefetches lower zooms during zoom animations.
+- **Network.** Every request gets the same fixed delay, with no bandwidth
+  limit, variation, TCP or TLS setup, or HTTP cache between visits. A
+  per-host limit of 6 stands for HTTP/1.1; leave it at 0 for HTTP/2.
 - **Placeholder tiles.** MapLibre draws parent or child tiles it already holds
   while loading. They change what the user sees and add no requests.
 
-## Session check
+## session check
 
-`check-session.mjs` runs one step of the route alone on a fresh reader. It
-then runs each of the step's tiles alone, each on a fresh reader in its own
-process, and compares the two from the byte ranges they requested. The step's
-bytes should equal the tiles' bytes summed, less the bytes that two or more
-tiles fetched (what shared caches save), plus any gaps coalescing read between
-wanted ranges. Three more conditions must hold: no byte is fetched twice in
-the step, no byte any tile needed is missing from it, and every request in the
-step starts and ends on a wanted byte. The script also runs the step at 0 ms
-and at `--latency` ms. The difference should be about one latency per round,
-not one per request. On the Denver build, step 2 (`columns`, geometry, 9
-tiles) and step 10 (`columns`, the attribute only `auto` keeps, read from its
-source column, 12 tiles) both pass. For step 10, 78 requests and 1.68 MB
-summed over the tiles became 12 requests and 1.49 MB in the step, and 100 ms
-per request added 105 ms per round over 3 rounds.
+`check-session.mjs` runs one step alone on a fresh reader, then each of its
+tiles alone in its own process, and checks that the step fetched exactly the
+bytes the tiles need between them, plus coalescing gaps, with no byte fetched
+twice, none missing, every request starting and ending on a wanted byte, and
+the same features. It then runs the step at 0 ms and at `--latency` ms and
+checks that the difference is within 25% of one latency per round.
 
-## Japan run
+## japan run
 
-The Japan run needs a Linux VM with 16 or more vCPUs, 64 GB of memory and
-150 GB of free disk, with `uv` and Node 22 installed. The Japan recipe runs 12
-workers with a 40 GB DuckDB limit; the Japan build takes 10 minutes on a
-64 GB laptop. From a checkout of the commit under test:
+The Japan run needs a Linux VM with `uv` and Node 22. From a checkout of the
+commit under test:
 
 ```sh
 uv sync --locked
@@ -169,32 +124,31 @@ node benchmarks/attribute-columns/check-session.mjs --file columns=$HOME/attr-be
 node benchmarks/attribute-columns/verdict.mjs --dir ~/attr-bench --scenario japan
 ```
 
-`derive-source.py` streams the 6.42 GB hosted file from S3. It reads only the
-source columns, about 4.3 GB, and keeps one of the 52 row groups in memory at
-a time. Every source column is in the hosted file, so the derived source
-has the same rows and columns as the source of the hosted build. The PMTiles archive (1.30 GB)
-is downloaded so both formats are read from the same disk with the same added
-latency. Pointing `--pmtiles` at the URL instead measures it over the real
-network.
+`derive-source.py` streams the 6.42 GB hosted file from S3, reads only its
+source columns, about 4.3 GB, and holds one of its 52 row groups in memory at
+a time; the derived source has the rows and columns of the hosted build's
+source. The PMTiles archive (1.30 GB) is downloaded so that both formats are
+read from the same disk with the same added latency; pointing `--pmtiles` at
+the URL measures it over the real network instead.
 
-What to expect:
-
-- **Disk.** About 4.5 GB for the source, 6 to 7 GB for each of `columns`
-  and `none`, more for `auto`, whose every LOD holds a column of each kept
-  attribute, and 1.3 GB for PMTiles: roughly 27 GB kept. A build needs free
-  disk of about twice its output while it runs.
-- **Memory.** Up to the 40 GB DuckDB limit in the main process, plus about
-  1 GB per worker. `--workers` and `--memory-limit` override the recipe on a
-  smaller machine; build every variant with the same settings so the
-  reported build times compare like with like.
+- **CPU and memory.** 16 or more vCPUs and 64 GB. The Japan recipe runs 12
+  workers with a 40 GB DuckDB limit: up to that limit in the main process,
+  plus about 1 GB per worker. On a smaller machine `--workers` and
+  `--memory-limit` override the recipe; build every variant with the same
+  settings so that the build times compare.
+- **Disk.** 150 GB free. About 4.5 GB for the source, 6 to 7 GB for each of
+  `columns` and `none`, more for `auto`, where every LOD holds a column per
+  kept attribute, and 1.3 GB for PMTiles: roughly 27 GB kept. A build needs
+  free disk of about twice its output while it runs.
 - **Time.** About 5 to 10 minutes to derive the source, depending on the link
-  to S3. The three builds take about 10 minutes each. `auto` keeps every
-  cheap column, about 20 for Japan, and may take longer. Single tiles take a
+  to S3. The Japan build takes 10 minutes on a 64 GB laptop, and the three
+  builds about 10 minutes each; `auto` keeps 17 attributes, the count in the
+  root of the hosted `5503c5a` file, and may take longer. Single tiles take a
   few minutes. The session runs 48 replays (4 files, 2 latencies, 2
-  connection limits, 3 repeats), a few minutes for Denver; Japan's tiles are
-  heavier, so expect several times that. `--repeat 1` cuts it to a third.
+  connection limits, 3 repeats), a few minutes for Denver and several times
+  that for Japan. `--repeat 1` cuts it to a third.
 
-## Denver
+## denver
 
 The scripts also run on 1,753,860 Denver building footprints (id, height,
 class). With no `subtype`, `columns` keeps only `height`, and `class` is the
