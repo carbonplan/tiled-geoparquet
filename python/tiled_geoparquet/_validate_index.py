@@ -180,8 +180,6 @@ def check_index(path, parquet, lod):
             raise ValueError('spatial directories disagree with declared LODs')
         key = lod['key']
         depth = key['depth']
-        if not isinstance(depth, int) or not 0 <= depth <= 26:
-            raise ValueError('invalid Hilbert depth')
         sentinel = 4**depth
 
         # Every node of every tree, its length by offset: a tree reaches each

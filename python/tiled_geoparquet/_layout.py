@@ -31,7 +31,6 @@ import pyarrow.parquet as pq
 
 from ._compact import dumps, get, loads, set_value
 from .encoding import (
-    INDEX_KEY_DEPTH,
     INDEX_VERSION,
     check_format,
     check_index_version,
@@ -1271,8 +1270,6 @@ def finalize_layout(
     check_format(lod)
     check_zooms(lod)
     key_column = lod['key']['column']
-    if lod['key']['depth'] > INDEX_KEY_DEPTH:
-        raise ValueError('Hilbert depth must fit exact JavaScript integers (0..26)')
     primary = geo['primary_column']
     root = {'version': INDEX_VERSION, 'lod': lod, 'primary': primary, 'codecs': {}}
     flat = [f.name for f in parquet.schema_arrow if not pa.types.is_nested(f.type)]

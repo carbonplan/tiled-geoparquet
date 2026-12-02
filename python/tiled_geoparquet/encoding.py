@@ -23,7 +23,7 @@ TILE_SIZE = 512
 # a copy's tile tag holds x * 2^zoom + y in 48 bits
 MAX_ZOOM = 24
 # keys of a deeper curve are not exact JavaScript integers
-INDEX_KEY_DEPTH = 26
+MAX_KEY_DEPTH = 26
 # the spatial index profile version, which the footer's `lod_spatial_index` and the root state
 INDEX_VERSION = 4
 # a copy's presence bitmap is one 64-bit varint, a bit per attribute
@@ -68,13 +68,13 @@ def _run(zooms) -> bool:
 
 
 def check_zooms(lod: dict) -> None:
-    """Raise ValueError unless `lod`, a file's `lod_columns` metadata, serves a
-    contiguous run of zooms within the key's depth and MAX_ZOOM, each zoom in
-    exactly one LOD."""
+    """Raise ValueError unless `lod`, a file's `lod_columns` metadata, has a
+    key depth from 0 to MAX_KEY_DEPTH and serves a contiguous run of zooms
+    within that depth and MAX_ZOOM, each zoom in exactly one LOD."""
     key, lods = lod.get('key'), lod.get('lods')
     depth = key.get('depth') if isinstance(key, dict) else None
-    if type(depth) is not int or depth < 0:
-        raise ValueError(f'key depth {depth!r} is not a non-negative integer')
+    if type(depth) is not int or not 0 <= depth <= MAX_KEY_DEPTH:
+        raise ValueError(f'key depth {depth!r} is not an integer from 0 to {MAX_KEY_DEPTH}')
     if not isinstance(lods, dict) or not all(isinstance(c, dict) for c in lods.values()):
         raise ValueError('lods must map each LOD name to an object')
     finest = min(depth, MAX_ZOOM)

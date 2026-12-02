@@ -817,9 +817,126 @@ def test_invalid_spill_identifiers(indexed, tmp_path, mutation):
         validate(bad, full=True)
 
 
-def _rewritten(indexed, path, change):
+def _copies(blob, family):
+    """The geometry bytes of packed row `blob`, of a file without attributes,
+    and each copy it hosts as its tag, row id and bytes."""
+    from unpacker import Unpacker
+
+    u = Unpacker(blob, family, [], {})
+    u.geometry()
+    head, copies = u.pos, []
+    for _ in range(u.varint()):
+        start = u.pos
+        tag, row = u.varint(), u.varint()
+        u.geometry()
+        u.attrs()
+        copies.append((tag, row, blob[start : u.pos]))
+    assert u.pos == len(blob)
+    return blob[:head], copies
+
+
+def _move_copy(values, source, target):
+    """Move the first copy hosted on row `source` of a shape LOD's packed
+    `values` to row `target`, its tag and row id kept, and return its tag."""
+    geometry, copies = _copies(values[source], 'MultiPolygon')
+    tag, _, moved = copies.pop(0)
+    kept = geometry + varints(len(copies)) + b''.join(c[2] for c in copies)
+    values[source] = None if geometry == varints(0) and not copies else kept
+    geometry, copies = (
+        _copies(values[target], 'MultiPolygon') if values[target] else (varints(0), [])
+    )
+    values[target] = geometry + varints(len(copies) + 1) + b''.join(c[2] for c in copies) + moved
+    return tag
+
+
+def _with_lod(table, children):
+    lod = table['lod'].combine_chunks()
+    replacement = pa.StructArray.from_arrays(
+        [pa.array(values, type=pa.binary()) for values in children], fields=list(lod.type)
+    )
+    return table.set_column(
+        table.schema.get_field_index('lod'), table.schema.field('lod'), replacement
+    )
+
+
+def _tile(tag):
+    zoom, tile = tag >> 48, tag & ((1 << 48) - 1)
+    return f'{zoom}/{tile >> zoom}/{tile & ((1 << zoom) - 1)}'
+
+
+def test_a_copy_is_on_its_tiles_host(indexed, tmp_path):
+    """A copy moved off the host row of the tile its tag names, its tag and
+    row id kept, fails full validation, which names the row it is on."""
+    table = pq.read_table(indexed)
+    lod = table['lod'].combine_chunks()
+    children = [lod.field(i).to_pylist() for i in range(lod.type.num_fields)]
+    name, values, host = next(
+        (field.name, values, row)
+        for field, values in zip(lod.type, children, strict=True)
+        for row in range(65, len(values))
+        if values[row] and _copies(values[row], 'MultiPolygon')[1]
+    )
+    tag = _move_copy(values, host, host - 1)
+    metadata = dict(table.schema.metadata)
+    metadata.pop(b'lod_spatial_index', None)
+    table = _with_lod(table, children).replace_schema_metadata(metadata)
+    bad = tmp_path / 'moved.parquet'
+    pq.write_table(table, bad, row_group_size=64, write_page_index=True)
+    validate(bad, sample_rows=3)
+    where = (
+        f'row group {(host - 1) // 64}, row {(host - 1) % 64}, lod {name}: '
+        f'copy for tile {_tile(tag)} is not on its host, file row {host}'
+    )
+    with pytest.raises(ValidationError, match=re.escape(where)):
+        validate(bad, full=True)
+
+
+def test_a_tile_past_every_key_is_hosted_by_the_last_keyed_row(tmp_path):
+    """A tile whose key interval starts past every key has the last row with
+    a key as its host, not a trailing row whose key is null."""
+    shapes = [
+        shapely.box(-100, 40, -95, 45),
+        shapely.box(-50, -30, -45, -25),
+        # centred south of the equator, reaching the northeast quadrant, which holds no key
+        shapely.box(10, -5, 20, 1),
+        shapely.box(170, -2, 171, -1),
+        None,
+    ]
+    geo = {
+        'version': '1.1.0',
+        'primary_column': 'geometry',
+        'columns': {'geometry': {'encoding': 'WKB', 'geometry_types': ['Polygon']}},
+    }
+    wkb = [None if shape is None else shapely.to_wkb(shape) for shape in shapes]
+    table = pa.table({'id': range(len(shapes)), 'geometry': pa.array(wkb, pa.binary())})
+    src = tmp_path / 'source.parquet'
+    pq.write_table(table.replace_schema_metadata({b'geo': json.dumps(geo).encode()}), src)
+    options = dict(zooms=[1, 2], complete_from=1, workers=1, log=lambda *_: None)
+    out = _write_unindexed(src, tmp_path / 'out.parquet', **options)
+    validate(out, full=True)
+    table = pq.read_table(out)
+    keys, ids = table['hilbert'].to_pylist(), table['id'].to_pylist()
+    last = max(i for i, key in enumerate(keys) if key is not None)
+    assert last < len(keys) - 1 and ids[last] != 2
+    lod = table['lod'].combine_chunks()
+    children = [lod.field(i).to_pylist() for i in range(lod.type.num_fields)]
+    for values in children:
+        assert {row for _, row, _ in _copies(values[last], 'MultiPolygon')[1]} == {ids.index(2)}
+    tag = _move_copy(children[-1], last, len(keys) - 1)
+    bad = tmp_path / 'trailing.parquet'
+    pq.write_table(_with_lod(table, children), bad, write_page_index=True)
+    where = (
+        f'row group 0, row {len(keys) - 1}, lod {lod.type[-1].name}: '
+        f'copy for tile {_tile(tag)} is not on its host, file row {last}'
+    )
+    with pytest.raises(ValidationError, match=re.escape(where)):
+        validate(bad, full=True)
+
+
+def _rewritten(indexed, path, change, **options):
     """`indexed` with `change(table, geo)` applied to its rows and geo
-    metadata, written without its spatial index."""
+    metadata, written without its spatial index with `pq.write_table`'s
+    `options`."""
     table = pq.read_table(indexed)
     metadata = dict(table.schema.metadata)
     geo = json.loads(metadata[b'geo'])
@@ -827,7 +944,7 @@ def _rewritten(indexed, path, change):
     metadata[b'geo'] = json.dumps(geo).encode()
     metadata.pop(b'lod_spatial_index', None)
     table = table.replace_schema_metadata(metadata)
-    pq.write_table(table, path, row_group_size=64, write_page_index=True)
+    pq.write_table(table, path, row_group_size=64, write_page_index=True, **options)
     return path
 
 
@@ -985,7 +1102,7 @@ def test_the_margin_is_a_number_of_pixels(indexed, tmp_path, margin, message):
         (lambda lod: lod.pop('thinning'), 'thinning must be an object describing the rule'),
         (lambda lod: lod.pop('attributes'), 'attributes must be a list, empty without attributes'),
         (lambda lod: lod.pop('column'), 'LOD column None missing'),
-        (lambda lod: lod['key'].pop('depth'), 'key depth None is not a non-negative integer'),
+        (lambda lod: lod['key'].pop('depth'), 'key depth None is not an integer from 0 to 26'),
         (lambda lod: lod.pop('zooms'), 'zooms must be contiguous and ascending within 0..24'),
         (lambda lod: lod.update(zooms=[6, 8]), 'zooms must be contiguous and ascending within'),
         (
@@ -1028,6 +1145,58 @@ def test_required_metadata_is_checked(indexed, tmp_path, change, message):
         validate(bad, sample_rows=0)
 
 
+def _deepened(table, geo, depth):
+    """The rows and geo metadata of a file keyed at depth 24 keyed at `depth`
+    instead, each key the first at the new depth of its cell."""
+    geo['lod_columns']['key']['depth'] = depth
+    keys = pc.multiply(table['hilbert'], pa.scalar(4 ** (depth - 24), pa.int64()))
+    return _replace(table, 'hilbert', keys)
+
+
+@pytest.mark.parametrize('spatial_index', [False, True])
+@pytest.mark.parametrize('depth', [26, 27])
+def test_the_key_depth_is_at_most_26(indexed, tmp_path, monkeypatch, depth, spatial_index):
+    """A key depth past 26 is refused in quick and full mode, with or without
+    the spatial index."""
+    path = _rewritten(
+        indexed,
+        tmp_path / 'deep.parquet',
+        lambda table, geo: _deepened(table, geo, depth),
+        use_dictionary=not spatial_index,
+    )
+    if spatial_index:
+        # the layout pass refuses the depth too, so the file is laid out without that check
+        monkeypatch.setattr('tiled_geoparquet._layout.check_zooms', lambda lod: None)
+        path = finalize_layout(path, tmp_path / 'indexed.parquet', workers=1, log=lambda *_: None)
+        assert b'lod_spatial_index' in pq.ParquetFile(path).metadata.metadata
+    if depth <= 26:
+        validate(path)
+        validate(path, full=True)
+        return
+    for full in (False, True):
+        with pytest.raises(ValidationError, match='key depth 27 is not an integer from 0 to 26'):
+            validate(path, full=full)
+
+
+@pytest.mark.parametrize('zoom', [24, 25])
+def test_a_stored_zoom_is_at_most_24(indexed, tmp_path, zoom):
+    """At a key depth of 26 the finest zoom is still 24, the finest a copy's
+    tile tag holds."""
+
+    def change(table, geo):
+        geo['lod_columns']['zooms'] = list(range(6, zoom + 1))
+        geo['lod_columns']['lods']['f8']['zooms'] = list(range(8, zoom + 1))
+        return _deepened(table, geo, 26)
+
+    path = _rewritten(indexed, tmp_path / 'zoom.parquet', change)
+    if zoom <= 24:
+        validate(path, full=True)
+        return
+    message = 'zooms must be contiguous and ascending within 0..24'
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        validate(path, sample_rows=0)
+
+
 def test_the_root_copies_the_footer_metadata_exactly(indexed, tmp_path):
     raw, root = _root(indexed)
     root['lod']['tile_size'] = 512.0
@@ -1045,6 +1214,31 @@ def test_another_format_version_is_refused(indexed, tmp_path, version):
 
     bad = _rewritten(indexed, tmp_path / 'version.parquet', change)
     with pytest.raises(ValidationError, match=f'version {re.escape(version)} is not compatible'):
+        validate(bad, sample_rows=0)
+
+
+@pytest.mark.parametrize(
+    'values, message',
+    [
+        (['oak', 'oak'], 'attribute label: values must be distinct'),
+        (['pine', 'oak'], None),
+    ],
+)
+def test_a_value_table_holds_distinct_strings(indexed, tmp_path, values, message):
+    """A value table's strings are distinct, in any order, with or without a
+    summary."""
+
+    def change(table, geo):
+        geo['lod_columns']['attributes'] = [{'name': 'label', 'type': 'string', 'values': values}]
+        geo['lod_columns']['attribute_columns'] = {'column': 'lod_attributes', 'lods': []}
+        labels = [values[i % len(values)] for i in range(table.num_rows)]
+        return table.append_column('label', pa.array(labels))
+
+    bad = _rewritten(indexed, tmp_path / 'values.parquet', change)
+    if message is None:
+        validate(bad, full=True)
+        return
+    with pytest.raises(ValidationError, match=re.escape(message)):
         validate(bad, sample_rows=0)
 
 

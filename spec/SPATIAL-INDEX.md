@@ -222,8 +222,8 @@ first entry's against zero:
   page, of each run of rows in one cell.
 - `nulls`: the page's trailing rows whose key is null.
 
-The profile takes a `key.depth` from 0 to 26, which keeps every key an exact
-JavaScript integer. Cells are Hilbert cells at
+`key.depth` is at most 26 ([Layout](SPEC.md#layout) 1), so every key is an
+exact JavaScript integer. Cells are Hilbert cells at
 `z = min(key.depth, finest zoom of the LOD)`: key
 `k` lies in cell `floor(k / 4^(key.depth - z))`, and a null key counts as cell
 `4^z`, past every other, so a page's run of null keys has a fence of that
@@ -432,15 +432,25 @@ covering value from its float32. A row's box is the degree cells of its
 covering's minimum and maximum, inclusive, so it contains the covering. A
 row has an extent when its four covering values are present and finite with
 each minimum at most its maximum; a row whose geometry has no finite bounds
-([Layout](SPEC.md#layout) 2) has a null covering and none. A tile's
-degree cells are those of its edges, inclusive: tile column `t` at zoom `z`
-spans the degree columns of the longitudes `t * 360 / 2^z - 180` to
-`(t + 1) * 360 / 2^z - 180`, and tile row `t` the degree rows of the
-latitudes `atan(sinh(pi * (1 - 2 * (t + 1) / 2^z)))` to
-`atan(sinh(pi * (1 - 2 * t / 2^z)))` in degrees, computed in IEEE double
-precision, the first row reaching latitude 90 and the last -90, so
-neighbouring tiles share the degree cells of their common edge. A box
-reaches a tile, or a region, when it shares a degree cell with it.
+([Layout](SPEC.md#layout) 2) has a null covering and none.
+
+A tile's degree cells are those from its west and south edges to its east
+and north edges, inclusive. Edge `t` at zoom `z`, for `t` from 0 to `2^z`,
+lies:
+
+- as a column edge, on degree column `(t * 360 * 4096) >> z`, in integers;
+- as a row edge, counted from the north, on degree row 737280 for `t = 0`,
+  the north outer edge, 0 for `t = 2^z`, the south one, and otherwise
+  `floor(4096 * (φ + 90))`, where
+  `φ = degrees(atan(sinh(π * (1 - 2 * t / 2^z))))`.
+
+Tile column `t` spans the degree columns from edge `t` to edge `t + 1`, and
+tile row `t` the degree rows from edge `t + 1` up to edge `t`, so
+neighbouring tiles share the column or row of their common edge. This
+definition, computed in IEEE double precision, is the reference;
+[`_layout.py`](../python/tiled_geoparquet/_layout.py) implements it as
+`tile_edges`. A box reaches a tile, or a region, when it shares a degree
+cell with it.
 
 A leaf is a JSON array of level 0 and parallel arrays with one value per
 entry, the first entry's values against zero:
@@ -464,10 +474,11 @@ are consecutive entries holding all its rows.
 
 A run's box is the union of the boxes of its rows with an extent, and it
 holds at least one such row; its rows without an extent are in it too. A
-page with no row with an extent is in no leaf. A leaf lists every page
-holding a row whose box reaches its region, and a page's runs are the same
-in every leaf that lists it. When the Hilbert curve leaves the data and
-re-enters it far away, one page can hold rows of distant places; its runs
+page with no row with an extent is in no leaf. A leaf MUST list every page
+holding a row whose box reaches the leaf's region under these edges, and a
+page's runs MUST be the same in every leaf that lists it. When the Hilbert
+curve leaves the data and re-enters it far away, one page can hold rows of
+distant places; its runs
 keep the empty space between them out of the lookup. The reference writer
 splits a page's rows into up to four runs where that shrinks the area their
 boxes cover to 70% or less, measured in squares of 32 by 32 degree cells.
@@ -523,7 +534,7 @@ described in the [reader guide](../js/README.md#reader-behaviour).
 The reference validator ([Validation](SPEC.md#validation)) checks a file
 with this index against the rules above, its footer and its keys; running
 it is described in the [writer guide](../docs/usage.md#validation). Quick
-mode checks only that the footer and the root state the same version, that
-the root's copy of the metadata matches the footer's, and that `key.depth`
-is at most 26. Full mode checks every directory, slot and indexed page. A
-file without the index gets the packed-value and offset-index checks.
+mode checks only that the footer and the root state the same version and
+that the root's copy of the metadata matches the footer's. Full mode checks
+every directory, slot and indexed page. A file without the index gets the
+packed-value and offset-index checks.

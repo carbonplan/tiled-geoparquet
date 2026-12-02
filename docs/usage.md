@@ -251,7 +251,8 @@ requests them or overzooms the finest LOD
 
 `margin_pixels` (`--margin-pixels`, 2 by default, from 0 to 128) sets how
 close to a tile's edge a feature lying outside the tile must come to be
-copied into it as a boundary copy. A pixel is 1/512 of a tile's width, so
+copied into it as a boundary copy. Points and shapes smaller than a pixel at
+the tile's zoom are not copied. A pixel is 1/512 of a tile's width, so
 tippecanoe's default buffer of 5, in units of 1/256 of a tile, is 10.
 
 A renderer that clips each tile's drawing to the tile, as MapLibre does for

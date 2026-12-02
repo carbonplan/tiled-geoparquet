@@ -17,7 +17,6 @@ import shapely
 from ._tile_sizes import _root, tile_sizes
 from .encoding import (
     ENCODING,
-    INDEX_KEY_DEPTH,
     INT32,
     MAX_ATTRIBUTES,
     ORDER,
@@ -32,7 +31,7 @@ from .encoding import (
     source_compatible,
 )
 from .pack import FAMILY_DEPTH, INT64_MAX
-from .spill import MAX_MARGIN_PIXELS
+from .spill import MAX_MARGIN_PIXELS, hosts
 from .unpack import (
     PageBounds,
     Unpacked,
@@ -65,9 +64,10 @@ def validate(path: str | Path, sample_rows: int = 2000, *, full: bool = False) -
     covering is its primary geometry's bounds rounded outward to float32,
     null exactly where the geometry has no finite bounds: where it is null
     or empty, has no x or no y but NaN, or an infinite coordinate. Full mode
-    checks every row's covering the same way, streams one LOD column of one
-    row group at a time, decoding it in batches, and checks a row group at a
-    time that the covering and the Hilbert key are null on the same rows.
+    checks every row's covering the same way and, a row group at a time, that
+    the covering and the Hilbert key are null on the same rows. It holds the
+    keys of the whole file, to find the host of each copy's tile, and streams
+    one LOD column of one row group at a time, decoding it in batches.
     """
     if not isinstance(sample_rows, int) or sample_rows < 0:
         raise ValueError('sample_rows must be a nonnegative integer')
@@ -139,10 +139,6 @@ def validate(path: str | Path, sample_rows: int = 2000, *, full: bool = False) -
         check_zooms(lod)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
-    if indexed and key['depth'] > INDEX_KEY_DEPTH:
-        raise ValidationError(
-            f'key depth {key["depth"]} is past {INDEX_KEY_DEPTH}, the most the spatial index holds'
-        )
     struct = f.schema_arrow.field(column)
     if struct.nullable:
         raise ValidationError(f'{column} must be a required struct')
@@ -208,10 +204,18 @@ def validate(path: str | Path, sample_rows: int = 2000, *, full: bool = False) -
     groups = range(md.num_row_groups) if full else range(1)
     wide = [a['name'] for a in lod.get('attributes', []) if a['type'] == 'uint64']
     finest = next(name for name, child in lods.items() if lod['zooms'][-1] in child['zooms'])
-    last_key = -1
+    if full:
+        keys = np.empty(md.num_rows, np.int64)
+        count, last_key = 0, -1
+        for group in groups:
+            values, last_key = _check_key_covering(f, group, key_column, last_key)
+            keys[count : count + len(values)] = values
+            count += len(values)
+        keys = keys[:count]
+    first = 0
     for group in groups:
         if full:
-            keyed, last_key = _check_key_covering(f, group, key_column, last_key)
+            keyed = np.arange(first, first + md.row_group(group).num_rows) < count
             _check_coverings(f, geometry, group)
         # an LOD without an attribute column of its own shows the source column's values
         for name in wide:
@@ -232,6 +236,8 @@ def validate(path: str | Path, sample_rows: int = 2000, *, full: bool = False) -
             try:
                 for decoded in unpack_batches(values, child['geometry_type'], fields, dictionaries):
                     problem = _check_records(decoded, child, md.num_rows)
+                    if full and not problem:
+                        problem = _check_hosts(decoded, keys, lod['key']['depth'], first)
                     if problem:
                         record, message = problem
                         raise ValidationError(
@@ -258,6 +264,7 @@ def validate(path: str | Path, sample_rows: int = 2000, *, full: bool = False) -
                 bounds = pages(group, f'{column}.{name}') if pages else None
                 _check_column_values(f, group, lod, name, columns, shown, bounds)
             checked[name] += len(values) - values.null_count
+        first += md.row_group(group).num_rows
     if pages:
         pages.close()
     if full:
@@ -449,6 +456,8 @@ def _check_attributes(attributes, rows: int | None = None) -> None:
             or not 0 < len(values) <= 256
         ):
             raise ValidationError(f'attribute {name}: values must be a table of 1 to 256 strings')
+        if 'values' in a and len(set(values)) != len(values):
+            raise ValidationError(f'attribute {name}: values must be distinct')
         if 'summary' in a:
             _check_summary(name, t, values, a['summary'], rows)
     names = [a['name'] for a in attributes]
@@ -623,8 +632,8 @@ def _check_key_covering(parquet: pq.ParquetFile, group: int, key_column: str, la
     """Raise unless, in row group `group`, the covering and the Hilbert key
     are null on the same rows, those whose geometry has no finite bounds, and
     the keys ascend from `last_key`, the greatest of the row groups before,
-    with the null keys after them. Returns which rows have a key, and the
-    greatest key so far."""
+    with the null keys after them. Returns the row group's keys, null keys
+    left out, and the greatest key so far."""
     table = parquet.read_row_group(group, columns=['bbox', key_column])
     covered = table.column('bbox').is_valid().to_numpy(zero_copy_only=False)
     keys = table.column(key_column).combine_chunks()
@@ -646,8 +655,8 @@ def _check_key_covering(parquet: pq.ParquetFile, group: int, key_column: str, la
         row = 0 if values[0] < last_key else int(np.flatnonzero(np.diff(values) < 0)[0]) + 1
         raise ValidationError(f'row group {group}, row {row}: Hilbert keys do not ascend')
     if count < len(keyed):
-        return keyed, NULL_KEYS
-    return keyed, int(values[-1]) if count else last_key
+        return values, NULL_KEYS
+    return values, int(values[-1]) if count else last_key
 
 
 def _check_root_version(path) -> None:
@@ -700,6 +709,31 @@ def _check_records(u: Unpacked, child: dict, num_rows: int):
     rows = u.copy & (u.id >= num_rows)
     found += [(i, 'spill row id out of range') for i in np.flatnonzero(rows)[:1]]
     return min(found, default=None)
+
+
+def _check_hosts(u: Unpacked, keys: np.ndarray, depth: int, first: int):
+    """The first copy not on the host row of the tile its tag names, and how,
+    or None. `keys` are the file's non-null keys at `depth`, in file order,
+    and `first` the file row index of the column's first value. The tags
+    are those `_check_records` passed."""
+    copies = np.flatnonzero(u.copy)
+    if not len(copies):
+        return None
+    tag = u.tile[copies].astype(np.int64)
+    zoom, tile = tag >> 48, tag & ((1 << 48) - 1)
+    expected = np.empty(len(copies), np.int64)
+    for z in np.unique(zoom):
+        at = zoom == z
+        expected[at] = hosts(tile[at], int(z), keys, depth=depth)
+    wrong = np.flatnonzero(expected != first + u.row[copies])
+    if not len(wrong):
+        return None
+    i = wrong[0]
+    x, y = divmod(int(tile[i]), 1 << int(zoom[i]))
+    return (
+        int(copies[i]),
+        f'copy for tile {zoom[i]}/{x}/{y} is not on its host, file row {expected[i]}',
+    )
 
 
 def _check_geometry(u: Unpacked, gtype: str) -> list:

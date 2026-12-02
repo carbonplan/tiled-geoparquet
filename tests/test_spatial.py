@@ -1,8 +1,10 @@
 """The spatial directory changes access, never the analytical table or row ids."""
 
+import functools
 import gzip
 import importlib
 import json
+import math
 import subprocess
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from tiled_geoparquet._layout import (
     page_runs,
     read_node,
     read_primary_node,
+    tile_edges,
 )
 from tiled_geoparquet._validate_index import check_index
 from tiled_geoparquet.writer import _write_unindexed as write
@@ -438,6 +441,47 @@ def test_covering_cells():
         assert (cell0[:2] / 4096 - origin <= low).all() and (
             (cell1[:2] + 1) / 4096 - origin > high
         ).all()
+
+
+_edges = functools.cache(tile_edges)
+
+
+def _edge_row(t, zoom):
+    """The degree row of tile row edge `t` at `zoom`, as SPATIAL-INDEX.md
+    defines it, computed with `math`."""
+    if t in (0, 2**zoom):
+        return 180 * 4096 if t == 0 else 0
+    phi = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * t / 2**zoom))))
+    return math.floor(4096 * (phi + 90))
+
+
+@pytest.mark.parametrize(
+    'zoom, t, row',
+    [
+        (0, 0, 737280),
+        (0, 1, 0),
+        (1, 0, 737280),
+        (1, 1, 368640),
+        (1, 2, 0),
+        (2, 2, 368640),
+        (10, 0, 737280),
+        (10, 512, 368640),
+        (10, 1024, 0),
+        (24, 0, 737280),
+        (24, 2**23, 368640),
+        (24, 2**24, 0),
+        # 4096 * (phi + 90) is 716454.0000000042 and its mirror 20825.99999999581
+        (24, 72272, 716454),
+        (24, 2**24 - 72272, 20825),
+    ],
+)
+def test_tile_edges(zoom, t, row):
+    """Tile edges in degree cells: a column edge is exact integer arithmetic,
+    an interior row edge the floor of a double-precision latitude, and the
+    outer rows are those of latitudes 90 and -90."""
+    columns, rows = _edges(zoom)
+    assert rows[t] == row == _edge_row(t, zoom)
+    assert columns[t] == (t * 360 * 4096) >> zoom
 
 
 @pytest.mark.parametrize('missing', ['nan', 'null'])

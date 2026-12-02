@@ -75,16 +75,21 @@ def straddlers(
 
 
 def hosts(
-    tiles: np.ndarray, zoom: int, keys_sorted: np.ndarray, key_index: np.ndarray
+    tiles: np.ndarray,
+    zoom: int,
+    keys_sorted: np.ndarray,
+    key_index: np.ndarray | None = None,
+    depth: int = KEY_DEPTH,
 ) -> np.ndarray:
     """Row index of each tile's host: the first row, in key order, whose key is
     at or past the start of the tile's interval, or the last row when none is,
     so an empty tile still has a host a reader finds right after its interval.
-    `keys_sorted` are a section's keys in file order and `key_index` their rows."""
+    `keys_sorted` are a section's keys at `depth` in file order and
+    `key_index` their rows, or None when they are the rows from 0."""
     n = 2**zoom
-    starts = hilbert_key(tiles // n, tiles % n, zoom) * 4 ** (KEY_DEPTH - zoom)
+    starts = hilbert_key(tiles // n, tiles % n, zoom) * 4 ** (depth - zoom)
     pos = np.minimum(np.searchsorted(keys_sorted, starts, side='left'), len(keys_sorted) - 1)
-    return key_index[pos]
+    return pos if key_index is None else key_index[pos]
 
 
 def take_ragged(parts, picks: np.ndarray):
