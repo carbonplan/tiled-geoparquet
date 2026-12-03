@@ -719,6 +719,8 @@ def _check_hosts(u: Unpacked, keys: np.ndarray, depth: int, first: int):
     copies = np.flatnonzero(u.copy)
     if not len(copies):
         return None
+    if not len(keys):
+        return int(copies[0]), 'copy in a file with no Hilbert keys, so no row hosts it'
     tag = u.tile[copies].astype(np.int64)
     zoom, tile = tag >> 48, tag & ((1 << 48) - 1)
     expected = np.empty(len(copies), np.int64)

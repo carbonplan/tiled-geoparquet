@@ -1441,3 +1441,46 @@ def test_coverings_follow_the_key_in_every_row_group(indexed, tmp_path, column, 
     validate(bad)
     with pytest.raises(ValidationError, match=f'row group {group}, row {row}: {message}'):
         validate(bad, full=True)
+
+
+def test_a_copy_in_a_file_with_no_keys_has_no_host(tmp_path):
+    """A copy in a file whose geometries, coverings and Hilbert keys are all
+    null fails full validation, since no row can host it."""
+    shapes = [shapely.box(-100, 40, -95, 45), shapely.box(10, -5, 20, 1)]
+    geo = {
+        'version': '1.1.0',
+        'primary_column': 'geometry',
+        'columns': {'geometry': {'encoding': 'WKB', 'geometry_types': ['Polygon']}},
+    }
+    wkb = [shapely.to_wkb(shape) for shape in shapes]
+    table = pa.table({'id': range(len(shapes)), 'geometry': pa.array(wkb, pa.binary())})
+    src = tmp_path / 'source.parquet'
+    pq.write_table(table.replace_schema_metadata({b'geo': json.dumps(geo).encode()}), src)
+    options = dict(zooms=[1, 2], complete_from=1, workers=1, log=lambda *_: None)
+    out = _write_unindexed(src, tmp_path / 'out.parquet', **options)
+    table = pq.read_table(out)
+    lod = table['lod'].combine_chunks()
+    children = [lod.field(i).to_pylist() for i in range(lod.type.num_fields)]
+    name, row = next(
+        (field.name, row)
+        for field, values in zip(lod.type, children, strict=True)
+        for row in range(len(values))
+        if values[row] and _copies(values[row], 'MultiPolygon')[1]
+    )
+    i = table.schema.get_field_index('hilbert')
+    table = table.set_column(
+        i, table.schema.field(i), pa.nulls(len(table), table.schema.field(i).type)
+    )
+    bbox = table['bbox'].combine_chunks()
+    unset = pa.StructArray.from_arrays(
+        bbox.flatten(), fields=list(bbox.type), mask=pa.array([True] * len(bbox))
+    )
+    i = table.schema.get_field_index('bbox')
+    table = table.set_column(i, table.schema.field(i), unset)
+    i = table.schema.get_field_index('geometry')
+    table = table.set_column(i, table.schema.field(i), pa.nulls(len(table), pa.binary()))
+    bad = tmp_path / 'unkeyed.parquet'
+    pq.write_table(table, bad, write_page_index=True)
+    where = f'row group 0, row {row}, lod {name}: copy in a file with no Hilbert keys'
+    with pytest.raises(ValidationError, match=re.escape(where)):
+        validate(bad, full=True)
