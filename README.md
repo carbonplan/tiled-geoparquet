@@ -1,6 +1,6 @@
 # tiled-geoparquet
 
-[![CI](https://github.com/Shane98c/tiled-geoparquet/actions/workflows/ci.yml/badge.svg)](https://github.com/Shane98c/tiled-geoparquet/actions/workflows/ci.yml)
+[![CI](https://github.com/carbonplan/tiled-geoparquet/actions/workflows/ci.yml/badge.svg)](https://github.com/carbonplan/tiled-geoparquet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
 Tiled GeoParquet is one GeoParquet file for a zoomable map and the original
@@ -333,5 +333,5 @@ CarbonPlan is a nonprofit organization that uses data and science for climate
 action. We aim to improve the transparency and scientific integrity of
 climate solutions with open data and tools. Find out more at
 [carbonplan.org](https://carbonplan.org/) or get in touch by
-[opening an issue](https://github.com/Shane98c/tiled-geoparquet/issues/new)
+[opening an issue](https://github.com/carbonplan/tiled-geoparquet/issues/new)
 or [sending us an email](mailto:hello@carbonplan.org).

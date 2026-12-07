@@ -9,13 +9,13 @@
     "vector-tiles",
     "geospatial"
   ],
-  "homepage": "https://github.com/Shane98c/tiled-geoparquet#readme",
+  "homepage": "https://github.com/carbonplan/tiled-geoparquet#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Shane98c/tiled-geoparquet.git",
+    "url": "git+https://github.com/carbonplan/tiled-geoparquet.git",
     "directory": "js"
   },
-  "bugs": "https://github.com/Shane98c/tiled-geoparquet/issues",
+  "bugs": "https://github.com/carbonplan/tiled-geoparquet/issues",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

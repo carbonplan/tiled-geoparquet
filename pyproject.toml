@@ -18,10 +18,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Shane98c/tiled-geoparquet"
-Documentation = "https://github.com/Shane98c/tiled-geoparquet/blob/main/docs/usage.md"
-Specification = "https://github.com/Shane98c/tiled-geoparquet/blob/main/spec/SPEC.md"
-Issues = "https://github.com/Shane98c/tiled-geoparquet/issues"
+Homepage = "https://github.com/carbonplan/tiled-geoparquet"
+Documentation = "https://github.com/carbonplan/tiled-geoparquet/blob/main/docs/usage.md"
+Specification = "https://github.com/carbonplan/tiled-geoparquet/blob/main/spec/SPEC.md"
+Issues = "https://github.com/carbonplan/tiled-geoparquet/issues"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.12"]
