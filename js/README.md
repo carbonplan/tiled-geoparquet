@@ -11,7 +11,7 @@ columns are also kept as attributes, a column per zoom level that a tile
 reads only when a source's `properties` names the attribute. The reader finds a tile's pages
 through the file's spatial index and generates Mapbox Vector Tiles for any
 map library. Experimental, for format draft 0.2.0; the
-[repository README](../README.md) covers the format, its limitations and its
+[repository README](https://github.com/carbonplan/tiled-geoparquet/blob/main/README.md) covers the format, its limitations and its
 measurements.
 
 ## install
@@ -100,7 +100,7 @@ change follows `setUrl` or `setTiles` in the same task, MapLibre 6.18 parses
 the tiles it holds again and does not fetch the new ones.
 
 Colour stops can come from the file. `readMetadata(url)` returns each
-attribute's summary ([Summaries](../docs/usage.md#summaries)), and a ramp
+attribute's summary ([Summaries](https://github.com/carbonplan/tiled-geoparquet/blob/main/docs/usage.md#summaries)), and a ramp
 built on a number's quantiles spreads its colours across the values that most
 rows have:
 
@@ -372,7 +372,7 @@ The [hosted comparison](https://tiled-geoparquet.pages.dev/) draws this
 reader beside PMTiles and other GeoParquet overview readers, and the
 [deck.gl example](https://tiled-geoparquet.pages.dev/deck/) feeds
 `batchToGeoArrow` output to the GeoArrow deck.gl layers.
-[demo/README.md](../demo/README.md) runs both locally.
+[demo/README.md](https://github.com/carbonplan/tiled-geoparquet/blob/main/demo/README.md) runs both locally.
 
 ## license
 

@@ -1,12 +1,12 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme>=24"]
 build-backend = "hatchling.build"
 
 [project]
 name = "tiled-geoparquet"
 version = "0.2.0"
 description = "Write and validate Tiled GeoParquet files: GeoParquet with per-zoom overview columns and a spatial page index"
-readme = "README.md"
+dynamic = ["readme"]
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = ["duckdb>=1.5", "pyarrow>=23", "numpy>=2", "shapely>=2.1", "click>=8"]
@@ -28,6 +28,20 @@ dev = ["pytest>=8", "ruff>=0.12"]
 
 [project.scripts]
 tiled-geoparquet = "tiled_geoparquet.cli:cli"
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\(([^)#:]+\.svg)\)'
+replacement = '](https://raw.githubusercontent.com/carbonplan/tiled-geoparquet/v$HFPR_VERSION/\1)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!#)([^):]+)\)'
+replacement = '](https://github.com/carbonplan/tiled-geoparquet/blob/v$HFPR_VERSION/\1)'
 
 [tool.hatch.build.targets.wheel]
 packages = ["python/tiled_geoparquet"]

@@ -69,6 +69,18 @@ kinds of geometry, memory measurements, thinning that adapts to measured tile
 sizes, and bringing the
 access design into other GeoParquet overview proposals.
 
+## Releasing
+
+The Python and npm packages share one version. Set it in `pyproject.toml`
+and `js/package.json`, push to `main`, then publish a GitHub release with
+the tag `v<version>`. The `release` workflow checks that the tag matches
+both versions, builds and tests both packages, and publishes them to PyPI
+and npm. Running the workflow by hand from the Actions tab builds and tests
+without publishing.
+
+On PyPI the README's relative links point at the release's tag, so the
+links in `README.md` stay relative.
+
 ## Repository map
 
 | Path                       | Purpose                                                                |
