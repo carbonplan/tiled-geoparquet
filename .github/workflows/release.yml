@@ -24,7 +24,7 @@ jobs:
       - run: uv build
       - run: uvx twine check --strict dist/*
       - run: uv run --isolated --no-project --with dist/*.whl tiled-geoparquet --help
-      - run: npm ci && npm run build && npm test && npm pack --pack-destination ../npm-dist
+      - run: mkdir -p ../npm-dist && npm ci && npm run build && npm test && npm pack --pack-destination ../npm-dist
         working-directory: js
       - uses: actions/upload-artifact@v4
         with: { name: python, path: dist }
