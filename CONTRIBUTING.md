@@ -74,9 +74,12 @@ access design into other GeoParquet overview proposals.
 The Python and npm packages share one version. Set it in `pyproject.toml`
 and `js/package.json`, push to `main`, then publish a GitHub release with
 the tag `v<version>`. The `release` workflow checks that the tag matches
-both versions, builds and tests both packages, and publishes them to PyPI
-and npm. Running the workflow by hand from the Actions tab builds and tests
-without publishing.
+both versions, builds and tests both packages, and publishes the Python
+package to PyPI. Running the workflow by hand from the Actions tab builds
+and tests without publishing.
+
+The npm package is published by hand from `js/` by one of its owners:
+`npm run build && npm publish`.
 
 On PyPI the README's relative links point at the release's tag, so the
 links in `README.md` stay relative.
